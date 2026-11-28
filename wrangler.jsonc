@@ -1,0 +1,10 @@
+// Конфигурация для деплоя через Cloudflare Workers Builds (Git-интеграция):
+// сайт — чисто статический, отдаётся как «Workers со статическими ассетами».
+// Build command / Deploy command / Preview command задаются в настройках проекта на Cloudflare.
+{
+  "name": "printable-bricks",
+  "compatibility_date": "2026-11-29",
+  "assets": {
+    "directory": "./dist"
+  }
+}

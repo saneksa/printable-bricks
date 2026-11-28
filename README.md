@@ -41,23 +41,36 @@ tools/                      автотест (Node) и утилита прове
   (`--export-format=binstl`). Блок 1×1 строится примерно за 0,13 с.
 - Файлы движка не включаются в бандл: воркер загружает их по URL из `public/vendor/`.
 
-## Деплой на Cloudflare Pages
+## Деплой на Cloudflare (Workers Builds, Git-интеграция)
 
-Сборка и публикация автоматизированы (`.github/workflows/deploy.yml`):
+Сайт подключается к Cloudflare напрямую: **Workers & Pages → Create → Workers → Import an
+existing repository** → выбрать репозиторий `saneksa/printable-bricks`, production-ветка `main`.
 
-- push в `main` → сборка → публикация прод-версии;
-- pull request → сборка → превью-адрес (комментарий появляется в PR).
+В настройках сборки проекта указать три команды:
 
-Чтобы workflow мог публиковать, добавьте в секреты репозитория
-(Настройки → Secrets and variables → Actions):
-
-| Секрет | Где взять |
+| Поле | Команда |
 |---|---|
-| `CLOUDFLARE_API_TOKEN` | Cloudflare → My Profile → API Tokens → Create Token → шаблон **Cloudflare Pages — Edit** |
-| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare → главная страница аккаунта (справа) |
+| Build command | `yarn build` |
+| Deploy command | `npx wrangler deploy` |
+| Preview command | `npx wrangler versions upload` |
 
-Имя Pages-проекта: `printable-bricks` (создаётся при первом деплое автоматически).
-Команда сборки — `yarn build`, папка вывода — `dist` (эти значения использует workflow).
+И переменную окружения в разделе Settings → Variables and Secrets:
+
+| Переменная | Значение |
+|---|---|
+| `NODE_VERSION` | `24` |
+
+Зависимости Cloudflare ставит сам по `yarn.lock` перед сборкой. Команды используют конфиг
+`wrangler.jsonc` в корне (имя `printable-bricks`, ассеты из `dist/`).
+
+Как это работает: push в `main` → прод-версия на
+`https://printable-bricks.<ваш-аккаунт>.workers.dev`; pull request и любая непродакшн-ветка →
+отдельная превью-версия со своим адресом. Проверить конфиг локально можно командой
+`yarn build && yarn wrangler deploy --dry-run`.
+
+> Секреты (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) при Git-интеграции не нужны —
+> авторизация встроена. GitHub Actions workflow в репозитории нет сознательно: иначе каждый
+> push деплоился бы дважды (Actions + Cloudflare).
 
 ## Структура новой модели (планы)
 
