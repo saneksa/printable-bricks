@@ -1,0 +1,14 @@
+Движок OpenSCAD (файлы openscad.js и openscad.wasm в этой папке)
+=================================================================
+
+Что это: сборка OpenSCAD для WebAssembly, которая выполняет скрипт .scad прямо в браузере.
+
+Источник: пакет openscad-playground версии 2.4.0 (https://www.npmjs.com/package/openscad-playground,
+репозиторий https://github.com/openscad/openscad-playground), файлы package/dist/wasm/.
+Версия движка (вывод --version): OpenSCAD version 2025.03.25.wasm24456.
+
+Лицензия: GPL-2.0-or-later (OpenSCAD, https://openscad.org, https://github.com/openscad/openscad).
+Исходный код доступен в репозитории OpenSCAD. Если вы публикуете сайт публично,
+сохраните это уведомление и предоставьте ссылку на исходный код OpenSCAD.
+
+Файлы не изменялись.

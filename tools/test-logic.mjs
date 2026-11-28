@@ -1,0 +1,154 @@
+// Автотест логики сайта в Node (без браузера): модули js/*.js и сквозная проверка через движок OpenSCAD WASM.
+// Запуск из папки сайта:   node tools/test-logic.mjs
+// Ожидаемый результат:    последняя строка «ALL CHECKS PASSED», код завершения 0.
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const siteDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const jsDir = path.join(siteDir, 'src', 'js');
+const engineDir = path.join(siteDir, 'public', 'vendor', 'openscad');
+const scadPath = path.join(siteDir, 'src', 'scad', 'MegaBloks_parametric.scad');
+const imp = f => import(pathToFileURL(path.join(jsDir, f)).href);
+
+const grid = await imp('grid.js');
+const { PRESETS } = await imp('presets.js');
+const sp = await imp('scad-params.js');
+const { analyzeStl, plaGrams, fitsPrinter, formatNumber } = await imp('stl-utils.js');
+
+let failed = 0;
+const check = (name, ok, extra = '') => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
+  if (!ok) failed++;
+};
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const throws = fn => { try { fn(); return false; } catch (e) { return true; } };
+
+const src = fs.readFileSync(scadPath, 'utf8');
+
+// ---------- scad-params: значения по умолчанию читаются из скрипта ----------
+const defaults = sp.parseScadDefaults(src);
+check('defaults: cells_x=2 cells_y=1 use_cell_map=false', defaults.cells_x === 2 && defaults.cells_y === 1 && defaults.use_cell_map === false);
+check('defaults: cell_map — L-образная маска из скрипта', eq(defaults.cell_map, [[1, 0], [1, 0], [1, 1]]));
+check('defaults: все параметры PARAM_SCHEMA — числа, pitch = 31.5', sp.PARAM_SCHEMA.every(p => typeof defaults[p.key] === 'number') && defaults.pitch === 31.5);
+check('PARAM_SCHEMA: у каждого параметра есть группа, подсказка и корректные границы',
+  sp.PARAM_SCHEMA.every(p => sp.GROUP_LABELS[p.group] && p.help && p.min < p.max && p.step > 0));
+check('PARAM_SCHEMA: pitch не отдаётся пользователю', !sp.PARAM_SCHEMA.some(p => p.key === 'pitch'));
+check('formatScadValue: точка, true, массив', sp.formatScadValue(0.1) === '0.1' && sp.formatScadValue(true) === 'true' && sp.formatScadValue([[0, 1], [1, 2]]) === '[[0,1],[1,2]]');
+
+const state = { params: { ...defaults, rib_relief: 0.1, stud_diameter_reduction: 0.2, facets: 64 } };
+const cross = PRESETS.find(p => p.id === 'cross').grid();
+const defsCross = sp.buildDefs(state, grid.trimGrid(cross));
+check('buildDefs: первые два аргумента — use_cell_map и cell_map креста',
+  defsCross[0] === 'use_cell_map=true' && defsCross[1] === 'cell_map=[[0,1,0],[1,1,1],[0,1,0]]', defsCross.slice(0, 2).join(' '));
+check('buildDefs: не передаёт cells_x, cells_y, pitch', !defsCross.some(d => /^(cells_x|cells_y|pitch)=/.test(d)));
+check('buildDefs: передаёт значения посадки', defsCross.includes('rib_relief=0.1') && defsCross.includes('stud_diameter_reduction=0.2') && defsCross.includes('facets=64'));
+check('buildDefs: пустая сетка → исключение', throws(() => sp.buildDefs(state, grid.trimGrid(grid.createGrid(3, 3, 0)))) && throws(() => sp.buildDefs(state, null)));
+
+const baked = sp.bakeScad(src, { use_cell_map: true, cell_map: cross, rib_relief: 0.1, facets: 64 });
+check('bakeScad: cell_map заменён', baked.includes('cell_map = [[0,1,0],[1,1,1],[0,1,0]];'));
+check('bakeScad: фасетки сохраняют подсказку диапазона', baked.includes('facets = 64; // [32:16:192]'));
+// Точная сверка: исходник, где блок cell_map из 5 строк схлопнут в одну и заменены 3 строки-параметра.
+const srcLines = src.split('\n'), bakedLines = baked.split('\n');
+const i0 = srcLines.findIndex(l => l.startsWith('cell_map = ['));
+const expected = [...srcLines.slice(0, i0), 'cell_map = [[0,1,0],[1,1,1],[0,1,0]];', ...srcLines.slice(i0 + 5)];
+const sub = (lines, prefix, replacement) => { lines[lines.findIndex(l => l.startsWith(prefix))] = replacement; return lines; };
+sub(expected, 'use_cell_map = ', 'use_cell_map = true;');
+sub(expected, 'rib_relief = ', 'rib_relief = 0.1;');
+sub(expected, 'facets = ', 'facets = 64; // [32:16:192]');
+check('bakeScad: текст совпадает с ожидаемым до строки', i0 > 0 && eq(bakedLines, expected), `src ${srcLines.length} строк, baked ${bakedLines.length} строк`);
+check('bakeScad: неизвестный параметр → исключение', throws(() => sp.bakeScad(src, { nosuch: 1 })));
+const reRead = sp.parseScadDefaults(baked);
+check('bakeScad: результат снова читается и даёт те же значения', eq(reRead.cell_map, cross) && reRead.rib_relief === 0.1 && reRead.facets === 64 && reRead.use_cell_map === true);
+
+const assertLog = "Could not initialize localization (application path is '/').\nERROR: Assertion '(!use_cell_map || (((len(cell_map) > 0) && (len(cell_map[0]) > 0)) && (min([for(row = cell_map) (((len(row) == len(cell_map[0])) ? 1 : 0))]) == 1)))' failed: \"Маска должна быть непустой и прямоугольной\" in file /input.scad, line 69\nTRACE: called by 'assert' in file /input.scad, line 69\nCurrent top level object is empty.";
+check('extractErrorMessage: текст assert', sp.extractErrorMessage(assertLog, 1) === 'Маска должна быть непустой и прямоугольной');
+check('extractErrorMessage: запасной текст', sp.extractErrorMessage('', 1) === 'OpenSCAD завершился с ошибкой (код 1).');
+check('compatWarnings: настройки по умолчанию — без предупреждений', sp.compatWarnings(defaults, defaults).length === 0);
+check('compatWarnings: изменение глубины ребра и шипа −0,4', eq(sp.compatWarnings({ ...defaults, rib_depth: 5, stud_diameter_reduction: 0.4 }, defaults).length, 2));
+check('compatWarnings: высота корпуса не считается нарушением совместимости', sp.compatWarnings({ ...defaults, body_height: 80 }, defaults).length === 0);
+
+// ---------- grid ----------
+check('пресет «крест» = [[0,1,0],[1,1,1],[0,1,0]] (строка 0 — нижняя, полная)', eq(cross, [[0, 1, 0], [1, 1, 1], [0, 1, 0]]));
+check('пресет «L»: нижний ряд полный, левый столбец полный', eq(PRESETS.find(p => p.id === 'L').grid(), [[1, 1, 1], [1, 0, 0], [1, 0, 0]]));
+check('countIslands: крест = 1, две ячейки по диагонали = 2', grid.countIslands(cross) === 1 && grid.countIslands(grid.gridFromRows(['#.', '.#'])) === 2);
+const big = grid.createGrid(6, 5, 0); big[3][4] = 1; big[1][1] = 2; big[1][2] = 1;
+check('trimGrid', eq(grid.trimGrid(big), [[2, 1, 0, 0], [0, 0, 0, 0], [0, 0, 0, 1]]) && grid.trimGrid(grid.createGrid(3, 3, 0)) === null);
+check('resizeGrid: содержимое остаётся у левого нижнего угла', eq(grid.resizeGrid(cross, 2, 2), [[0, 1], [1, 1]]) && throws(() => grid.resizeGrid(cross, 21, 2)));
+check('rotateCW: 4 поворота = исходная фигура', eq(grid.rotateCW(grid.rotateCW(grid.rotateCW(grid.rotateCW(cross)))), cross));
+// По часовой стрелке: нижний ряд уходит в левый столбец, левый столбец приходит наверх.
+check('rotateCW: L', eq(grid.rotateCW(grid.gridFromRows(['#..', '#..', '###'])), grid.gridFromRows(['###', '#..', '#..'])));
+// Неквадратная фигура: верхний ряд '#o.' становится правым столбцом сверху вниз ('#','o','.'), нижний ряд '...' — левым столбцом.
+check('rotateCW: неквадратная фигура и смена размеров', eq(grid.rotateCW(grid.gridFromRows(['#o.', '...'])), grid.gridFromRows(['.#', '.o', '..'])));
+check('mirrorX', eq(grid.mirrorX(grid.gridFromRows(['#o.', '...'])), grid.gridFromRows(['.o#', '...'])));
+check('mirrorY', eq(grid.mirrorY(grid.gridFromRows(['#o.', '...'])), grid.gridFromRows(['...', '#o.'])));
+check('lineCells: линия без пропусков и одна точка', eq(grid.lineCells(0, 0, 3, 1), [[0, 0], [1, 0], [2, 1], [3, 1]]) && eq(grid.lineCells(2, 1, 2, 1), [[2, 1]]));
+check('shapeCode: 1x4 для полосы 4×1, коды безопасны для имени файла',
+  grid.shapeCode(grid.createGrid(4, 1, 1)) === '1x4' && PRESETS.every(p => /^[0-9A-Za-z_]+$/.test(grid.shapeCode(p.grid()))));
+check('shapeLabel', grid.shapeLabel(grid.createGrid(4, 1, 1)) === '1×4' && grid.shapeLabel(cross) === '3×3, 5 ячеек' && grid.shapeLabel(grid.createGrid(2, 2, 0)) === 'пустая фигура');
+check('все пресеты — прямоугольные и непустые', PRESETS.every(p => { const g = p.grid(); return g.every(row => row.length === g[0].length) && grid.countCells(g) > 0; }));
+
+// ---------- stl-utils ----------
+{
+  const buf = new ArrayBuffer(84 + 12 * 50); const dv = new DataView(buf); dv.setUint32(80, 12, true);
+  const A = [0, 0, 0], B = [1, 0, 0], C = [1, 1, 0], D = [0, 1, 0], E = [0, 0, 1], F = [1, 0, 1], G = [1, 1, 1], H = [0, 1, 1];
+  const v = [A, C, B, A, D, C, E, F, G, E, G, H, A, B, F, A, F, E, B, C, G, B, G, F, C, D, H, C, H, G, D, A, E, D, E, H];
+  v.forEach((p, i) => { const o = 84 + Math.floor(i / 3) * 50 + 12 + (i % 3) * 12; p.forEach((c, j) => dv.setFloat32(o + j * 4, c, true)); });
+  const a = analyzeStl(buf);
+  check('analyzeStl: единичный куб (12 треугольников, объём 1)', a.triangles === 12 && eq(a.size, [1, 1, 1]) && Math.abs(a.volume - 1) < 1e-6);
+  check('analyzeStl: принимает срез Uint8Array', Math.abs(analyzeStl(new Uint8Array(buf, 0)).volume - 1) < 1e-6);
+  check('analyzeStl: отвергает мусор', throws(() => analyzeStl(new Uint8Array([1, 2, 3]))));
+}
+check('plaGrams / fitsPrinter / formatNumber', Math.abs(plaGrams(10000) - 12.4) < 1e-9 && fitsPrinter([100, 100, 100]) && !fitsPrinter([230, 100, 100])
+  && formatNumber(31.5) === '31,5' && formatNumber(983.44) === '983,4' && formatNumber(126) === '126'
+  // в ru-RU группы разрядов разделяются неразрывным пробелом: «8 983,4»
+  && formatNumber(8983.4).replace(/\s/g, '') === '8983,4');
+
+// ---------- сквозная проверка через движок OpenSCAD WASM (как на сайте) ----------
+if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
+  check('файлы движка на месте (vendor/openscad)', false, 'нет openscad.wasm — сначала выполните шаг подготовки vendor');
+} else {
+  const mod = await import(pathToFileURL(path.join(engineDir, 'openscad.js')).href);
+  const wasmBinary = new Uint8Array(fs.readFileSync(path.join(engineDir, 'openscad.wasm')));
+  const run = async (source, defs) => {
+    const err = [];
+    // В Node движку нужны сами байты wasm (fetch по file:// не работает); в браузере он находит их сам.
+    const inst = await mod.default({ noInitialRun: true, noExitRuntime: true, printErr: t => err.push(t), locateFile: p => path.join(engineDir, p), wasmBinary });
+    inst.FS.writeFile('/input.scad', source);
+    const rc = inst.callMain(['/input.scad', '--backend=Manifold', '--export-format=binstl', ...defs.flatMap(d => ['-D', d]), '-o', '/out.stl']);
+    let bytes = null;
+    if (rc === 0) bytes = new Uint8Array(inst.FS.readFile('/out.stl', { encoding: 'binary' })).slice();
+    return { rc, bytes, log: err.join('\n') };
+  };
+  // Эталоны: шаг 31,5 мм, корпус 37,5, высота с шипом 57,2. Объёмы перемерены 2026-11-29 после правки
+  // скрипта (скругление теперь только по внешнему контуру блока, стыки ячеек без сквозных щелей;
+  // многодетальные фигуры стали чуть тяжелее, у 1×1 объём не изменился). Измерено этим же конвейером
+  // (WASM Manifold, binstl); крест сходится с настольным OpenSCAD: 45013,56 против 45013,48.
+  const cases = [
+    ['1x1', '1x1', [31.5, 31.5, 57.2], 8983, 10],
+    ['2x2', '2x2', [63, 63, 57.2], 36030, 20],
+    ['крест', 'cross', [94.5, 94.5, 57.2], 45014, 20],
+    ['платформа без шипов 2×3', 'plate', [94.5, 63, 37.5], 45891, 40],
+    ['2x4', '2x4', [126, 63, 57.2], 72093, 60],
+  ];
+  for (const [name, id, size, volume, tol] of cases) {
+    const { rc, bytes, log } = await run(src, sp.buildDefs({ params: defaults }, grid.trimGrid(PRESETS.find(p => p.id === id).grid())));
+    if (rc !== 0) { check(`e2e ${name}`, false, sp.extractErrorMessage(log, rc)); continue; }
+    const a = analyzeStl(bytes);
+    check(`e2e ${name}`, a.size.every((s, i) => Math.abs(s - size[i]) < 0.01) && Math.abs(a.volume - volume) <= tol,
+      `габариты ${a.size.map(s => s.toFixed(2)).join('x')} (ожидалось ${size.join('x')}), объём ${a.volume.toFixed(0)} (ожидалось ≈${volume}), треугольников ${a.triangles}`);
+  }
+  const bad = await run(src, ['use_cell_map=true', 'cell_map=[[1,0],[1,0,1]]']);
+  check('e2e: рваная маска → код 1 и текст assert', bad.rc !== 0 && sp.extractErrorMessage(bad.log, bad.rc) === 'Маска должна быть непустой и прямоугольной');
+  const bakedFull = sp.bakeScad(src, { use_cell_map: true, cell_map: cross, rib_relief: 0.1, facets: 64, stud_diameter_reduction: 0.2 });
+  const r1 = await run(bakedFull, []);
+  const a1 = analyzeStl(r1.bytes);
+  const a2 = analyzeStl((await run(src, defsCross)).bytes);
+  check('e2e: запечённый .scad даёт ту же деталь, что аргументы -D', r1.rc === 0 && Math.abs(a1.volume - a2.volume) < 0.5 && eq(a1.size, a2.size), `${a1.volume.toFixed(1)} против ${a2.volume.toFixed(1)}`);
+  const islands = await run(src, sp.buildDefs({ params: defaults }, grid.gridFromRows(['#.', '.#'])));
+  const a3 = analyzeStl(islands.bytes);
+  check('e2e: две ячейки по диагонали — один STL из двух островов', islands.rc === 0 && Math.abs(a3.volume - 2 * 8983) < 10);
+}
+
+console.log(failed ? `\n${failed} CHECK(S) FAILED` : '\nALL CHECKS PASSED');
+process.exit(failed ? 1 : 0);

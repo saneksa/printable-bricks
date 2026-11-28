@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Конструктор блоков MegaBloks</title>
+  <meta name="description" content="Настройте форму блока, посмотрите 3D-модель и скачайте STL для 3D-печати. Всё считается в браузере.">
+  <!-- three.js приходит из npm и собирается Vite, карта импортов не нужна. -->
+</head>
+<body>
+  <header class="topbar">
+    <h1 class="topbar__title">Конструктор блоков <span class="topbar__brand">MegaBloks</span></h1>
+    <div class="topbar__actions">
+      <button type="button" class="button button--ghost" id="btn-share" hidden>Скопировать ссылку на фигуру</button>
+      <button type="button" class="button button--ghost" id="btn-reset-all" title="Вернуть форму и настройки к исходным">Начать заново</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- ЛЕВАЯ КОЛОНКА: форма -->
+    <aside class="panel panel--shape">
+      <h2 class="block-title"><span class="step">1</span>Выберите форму</h2>
+
+      <!-- Заполняется в app.js: по кнопке .preset на каждый пресет из js/presets.js -->
+      <div class="presets" id="presets" aria-label="Готовые формы"></div>
+
+      <!-- Размер ПОЛЯ редактора (не фигуры): ширина — столбцов по X, глубина — строк по Y -->
+      <div class="grid-size">
+        <span class="grid-size__label" id="grid-size-label">Поле, ячеек:</span>
+        <input type="number" id="grid-width" aria-label="Ширина поля в ячейках (столбцов)" title="Ширина поля — число столбцов" min="1" max="20" step="1" value="4" inputmode="numeric">
+        <span class="grid-size__times" aria-hidden="true">×</span>
+        <input type="number" id="grid-depth" aria-label="Глубина поля в ячейках (строк)" title="Глубина поля — число строк" min="1" max="20" step="1" value="3" inputmode="numeric">
+      </div>
+
+      <!-- Чем рисовать: 1 — ячейка с шипом, 2 — ячейка без шипа, 0 — ластик -->
+      <div class="tools" role="radiogroup" aria-label="Чем рисовать">
+        <label class="tool"><input type="radio" name="tool" value="1" checked><span class="tool__chip tool__chip--stud" aria-hidden="true"></span>С шипом</label>
+        <label class="tool"><input type="radio" name="tool" value="2"><span class="tool__chip tool__chip--flat" aria-hidden="true"></span>Без шипа</label>
+        <label class="tool"><input type="radio" name="tool" value="0"><span class="tool__chip tool__chip--empty" aria-hidden="true"></span>Ластик</label>
+      </div>
+
+      <!-- Квадратная рамка, в которую вписывается сетка ячеек (любых пропорций) -->
+      <div class="editor-box">
+        <div class="editor" id="editor" aria-label="Схема блока"></div>
+      </div>
+      <p class="hint">Нижний ряд — передний край блока. Правая кнопка мыши стирает.</p>
+
+      <div class="buttons">
+        <button type="button" class="button" id="btn-rotate" title="Повернуть на 90° по часовой стрелке">Повернуть ↻</button>
+        <button type="button" class="button" id="btn-mirror-x" title="Отразить слева направо">Отразить ↔</button>
+        <button type="button" class="button" id="btn-mirror-y" title="Отразить спереди назад">Отразить ↕</button>
+        <button type="button" class="button" id="btn-fill" title="Заполнить всё поле ячейками с шипами">Залить</button>
+        <button type="button" class="button" id="btn-clear" title="Очистить всё поле">Очистить</button>
+      </div>
+    </aside>
+
+    <!-- СРЕДНЯЯ КОЛОНКА: 3D-вид и экспорт -->
+    <section class="panel panel--view" aria-label="Предпросмотр и экспорт">
+      <!-- Сюда Viewer вставляет холст (canvas) -->
+      <div class="view" id="view">
+        <div class="view__toolbar">
+          <button type="button" class="button button--small" id="btn-fit" title="Показать модель целиком">Вписать</button>
+        </div>
+        <div class="view__spinner" id="spinner" hidden><span class="spinner" aria-hidden="true"></span>Строю модель…</div>
+      </div>
+      <div class="status">
+        <div class="banner banner--error" id="error" role="alert" hidden></div>
+        <div class="banner banner--warn" id="warning" hidden></div>
+        <div class="status__line" id="status-line">Загрузка движка OpenSCAD…</div>
+        <div class="status__actions">
+          <button type="button" class="button button--primary" id="btn-export-stl" disabled><span class="step">3</span>Скачать STL</button>
+          <button type="button" class="button" id="btn-export-scad" title="Готовый скрипт с вашими значениями — для настольного OpenSCAD">Скачать SCAD</button>
+        </div>
+      </div>
+      <p class="hint">Скачанный STL откройте в слайсере. Перед большой партией распечатайте 1–2 тестовых блока 1×1 и проверьте посадку.</p>
+    </section>
+
+    <!-- ПРАВАЯ КОЛОНКА: параметры -->
+    <aside class="panel panel--params">
+      <h2 class="block-title"><span class="step">2</span>Настройте</h2>
+      <!-- Заполняется в app.js по схеме из js/scad-params.js (PARAM_SCHEMA) -->
+      <div id="params"></div>
+      <button type="button" class="button button--ghost" id="btn-reset-params">Сбросить настройки</button>
+    </aside>
+  </main>
+
+  <noscript><p class="noscript">Для работы конструктора нужен включённый JavaScript.</p></noscript>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,186 @@
+// Трёхмерный предпросмотр на three.js: орбитальная камера (вращение мышью, зум колесом),
+// автоматическое кадрирование под размер модели, сетка «пола» с шагом ячейки и мягкая тень.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+
+const PITCH = 31.5; // шаг сетки на «полу» равен шагу ячеек блока
+const VIEW_DIRECTION = new THREE.Vector3(0.7, 0.55, 1).normalize(); // камера: сверху, справа, спереди
+
+export class Viewer {
+  constructor(container) {
+    this.container = container;
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(35, 1, 1, 5000);
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.maxPolarAngle = Math.PI * 0.49; // не давать камере уйти под «пол»
+    // Пользователь повернул/приблизил камеру сам — модель больше нельзя пере-кадрировать при каждом построении.
+    this.controls.addEventListener('start', () => { this.userMoved = true; });
+
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a93a5, 1.4));
+    const sun = new THREE.DirectionalLight(0xffffff, 2.0);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.bias = -0.0004;
+    this.sun = sun;
+    this.scene.add(sun, sun.target);
+    const fill = new THREE.DirectionalLight(0xffffff, 0.6);
+    fill.position.set(-1, 0.5, -0.8);
+    this.scene.add(fill);
+
+    this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.28 }));
+    this.ground.rotation.x = -Math.PI / 2;
+    this.ground.receiveShadow = true;
+    this.scene.add(this.ground);
+    this.grid = null;
+
+    this.material = new THREE.MeshStandardMaterial({ color: 0x2f7de1, metalness: 0.05, roughness: 0.55 });
+    this.mesh = null;
+    this.userMoved = false;
+    this.needsRender = true;
+
+    this.resizeObserver = new ResizeObserver(() => { this.resize(); this.needsRender = true; });
+    this.resizeObserver.observe(container);
+    this.resize();
+    // Рендер по требованию: кадр рисуется только когда что-то изменилось.
+    const tick = () => {
+      const moved = this.controls.update();
+      if (moved || this.needsRender) {
+        this.renderer.render(this.scene, this.camera);
+        this.needsRender = false;
+      }
+      this.animationId = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  resize() {
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  // stl — ArrayBuffer бинарного STL. Возвращает { triangles }.
+  setModel(stl) {
+    const geometry = toCreasedNormals(new STLLoader().parse(stl), THREE.MathUtils.degToRad(30));
+    // В модели ось Z направлена вверх, а в three.js вверх — ось Y. Поворот на -90° вокруг X сохраняет
+    // направление X (слева направо) и ставит передний край модели (y = 0) ближе к зрителю.
+    geometry.rotateX(-Math.PI / 2);
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox;
+    const center = box.getCenter(new THREE.Vector3());
+    geometry.translate(-center.x, -box.min.y, -center.z); // низ модели лежит на «полу», центр — над началом координат
+    geometry.computeBoundingBox();
+    const triangles = geometry.attributes.position.count / 3;
+
+    if (this.mesh) {
+      this.scene.remove(this.mesh);
+      this.mesh.geometry.dispose();
+    }
+    this.mesh = new THREE.Mesh(geometry, this.material);
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+    this.scene.add(this.mesh);
+
+    const size = geometry.boundingBox.getSize(new THREE.Vector3());
+    this.fitEnvironment(Math.max(size.x, size.y, size.z) / 2);
+    if (!this.userMoved) this.frame();
+    this.needsRender = true;
+    return { triangles };
+  }
+
+  // «Вписать»: поставить камеру так, чтобы все 8 углов габаритного параллелепипеда модели были в кадре с полями ~8 %.
+  frame() {
+    if (!this.mesh) return;
+    // Сбросить инерцию вращения: иначе камера «уплывёт» сразу после перестановки.
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = true;
+
+    const box = new THREE.Box3().setFromObject(this.mesh);
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    this.controls.target.copy(center);
+    // Подбор расстояния: размер проекции почти обратно пропорционален расстоянию до цели,
+    // поэтому двух-трёх итераций хватает, чтобы самые выступающие углы заняли 1/1.08 кадра.
+    let distance = Math.max(size.x, size.y, size.z);
+    const point = new THREE.Vector3();
+    for (let iteration = 0; iteration < 4; iteration++) {
+      this.applyCamera(distance, center);
+      let extent = 0;
+      for (const x of [box.min.x, box.max.x]) {
+        for (const y of [box.min.y, box.max.y]) {
+          for (const z of [box.min.z, box.max.z]) {
+            point.set(x, y, z).project(this.camera);
+            extent = Math.max(extent, Math.abs(point.x), Math.abs(point.y));
+          }
+        }
+      }
+      if (!Number.isFinite(extent) || extent < 1e-6) break;
+      distance *= extent * 1.08;
+    }
+    this.applyCamera(distance, center);
+    this.controls.update();
+    this.userMoved = false;
+    this.needsRender = true;
+  }
+
+  // Ставит камеру на расстояние distance от точки center и синхронно обновляет её матрицы
+  // (без этого project() считал бы проекцию по устаревшей ориентации камеры — так первая модель получалась крошечной).
+  applyCamera(distance, center) {
+    this.camera.position.copy(center).addScaledVector(VIEW_DIRECTION, distance);
+    this.camera.lookAt(center);
+    this.camera.near = Math.max(distance / 500, 0.5);
+    this.camera.far = distance * 40;
+    this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld(true);
+    this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+  }
+
+  // Масштаб «пола», сетки и камеры тени под размер модели (radius — половина наибольшей стороны, мм).
+  fitEnvironment(radius) {
+    const extent = PITCH * Math.max(3, Math.ceil(radius / PITCH) * 3); // размер «пола» от края до края
+    this.ground.scale.set(extent, extent, 1);
+    this.ground.position.y = -0.03;
+    if (this.grid) {
+      this.scene.remove(this.grid);
+      this.grid.geometry.dispose();
+      this.grid.material.dispose();
+    }
+    this.grid = new THREE.GridHelper(extent, Math.round(extent / PITCH), 0xaab4c2, 0xd0d6de);
+    this.grid.material.transparent = true;
+    this.grid.material.opacity = 0.8;
+    this.grid.position.y = -0.01;
+    this.scene.add(this.grid);
+
+    const center = this.mesh ? new THREE.Box3().setFromObject(this.mesh).getCenter(new THREE.Vector3()) : new THREE.Vector3();
+    this.sun.position.copy(center).addScaledVector(new THREE.Vector3(0.6, 1.4, 0.9), radius * 4);
+    this.sun.target.position.copy(center);
+    const shadowCamera = this.sun.shadow.camera;
+    shadowCamera.left = -radius * 2.2;
+    shadowCamera.right = radius * 2.2;
+    shadowCamera.top = radius * 2.2;
+    shadowCamera.bottom = -radius * 2.2;
+    shadowCamera.near = radius * 0.5;
+    shadowCamera.far = radius * 10;
+    shadowCamera.updateProjectionMatrix();
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.animationId);
+    this.resizeObserver.disconnect();
+    this.controls.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}
