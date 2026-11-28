@@ -10,7 +10,8 @@
 
 ## Запуск для разработки
 
-Нужен Node.js 20+ и yarn 1.x.
+Нужен Node.js 20+ и yarn 1.x (версия yarn закреплена полем `packageManager` в `package.json` —
+тот же механизм Cloudflare использует на сборке).
 
 ```bash
 yarn          # установить зависимости
