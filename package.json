@@ -1,0 +1,22 @@
+{
+  "name": "printable-bricks",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Конструктор блоков для 3D-печати: нарисуйте форму, настройте параметры, скачайте STL. Всё считается в браузере.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node tools/test-logic.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "vite": "8.4.0"
+  }
+}
