@@ -191,6 +191,67 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
   } catch (e) {
     check('Lego: схема и e2e', false, String(e.message));
   }
+  // ---------- layout-geometry: дамп и оценщик торцов дороги ----------
+  const lg = await imp('layout-geometry.js');
+  // Дамп фикстуры собирается программно (структура повторяет echo скрипта конфигуратора)
+  const mkCmd = (id, kind, values) => [id, [kind, Object.entries(values)]];
+  const dumpFixture = {
+    width: 40,
+    radii: { Short: 90 },
+    sets: {
+      STR: [mkCmd('straight', 'straight', { length: 54, parent: null, connectorA: 'Female', connectorB: 'Male' })],
+      CRV: [mkCmd('curve', 'curve', { curveType: 'Short', curveDir: 'Left', curveAngle: 90, parent: null, connectorA: 'Female', connectorB: 'Male' })],
+      SWT: [
+        mkCmd('main', 'straight', { length: 144, parent: null, connectorA: 'Female', connectorB: 'Male' }),
+        mkCmd('branch', 'curve', { curveType: 'Short', curveDir: 'Left', curveAngle: 45, parent: { parentId: 'main', jointSrc: 0.5, jointDest: 0, jointRot: 45 }, connectorB: 'Male' }),
+      ],
+    },
+  };
+  const LAYOUT_FIXTURE = [
+    'TRACK_WIDTH = 40;',
+    'CURVE_RADII = [["Short", 90]];',
+    'TRACK_COMMAND_SETS = [',
+    '  ["STR", [["straight", Straight(length=54, parent=null, conA=STR_Track_Length < 36 ? CT_MALE : STR_Connector_A, conB=STR_Connector_B)]]],',
+    '  ["SWT", [',
+    '    ["main", Straight(length=144, parent=null, conA=SWT_Connector_A, conB=SWT_Connector_B)],',
+    '    ["branch", Curve(curveType="Short", curveDir="Left", curveAngle=45, parent=Parent("main", 0.5, 0, 45), conB=SWT_Connector_B)],',
+    '  ]],',
+    '];',
+  ].join('\n');
+  try {
+    const dump = lg.parseLayoutDump('журнал\nMBLAYOUT=["width",40,"radii",[["Short",90]],"sets",[["STR",[]]]];\n');
+    check('схема: парсер дампа читает плоский echo-журнал', dump.width === 40 && dump.radii.Short === 90 && Object.keys(dump.sets).length === 1);
+    const letters = lg.parseSlotLetters(LAYOUT_FIXTURE);
+    check('схема: буквы разъёмов извлечены (включая тернарники STR)',
+      JSON.stringify(letters.STR) === JSON.stringify({ straight: { conA: 'A', conB: 'B' } })
+      && letters.SWT.main.conA === 'A' && letters.SWT.main.conB === 'B' && letters.SWT.branch.conB === 'B');
+    const conSTR = lg.buildConnectorFrames(dumpFixture, letters, 'STR', {});
+    check('схема: торцы прямой A(0,0)180 B(54,0)0',
+      conSTR.length === 2 && conSTR[0].letter === 'A' && conSTR[0].x === 0 && conSTR[0].angle === 180
+      && conSTR[1].letter === 'B' && conSTR[1].x === 54 && conSTR[1].angle === 0,
+      JSON.stringify(conSTR.map(c => [c.letter, c.x, c.y, c.angle])));
+    const conCRV = lg.buildConnectorFrames(dumpFixture, letters, 'CRV', {});
+    check('схема: торец кривой 90° R=90 → (90,90) уг=90',
+      conCRV.length === 2 && Math.abs(conCRV[1].x - 90) < 0.01 && Math.abs(conCRV[1].y - 90) < 0.01 && Math.abs(conCRV[1].angle - 90) < 0.01,
+      JSON.stringify(conCRV.map(c => [c.letter, c.x.toFixed(1), c.y.toFixed(1), c.angle])));
+    const conSWT = lg.buildConnectorFrames(dumpFixture, letters, 'SWT', {});
+    check('схема: стрелка — ветка через parent → (98.36, 63.64) уг=90',
+      conSWT.length === 3 && conSWT.some(c => c.letter === 'B' && c.x === 144 && c.angle === 0)
+      && conSWT.some(c => c.letter === 'B' && Math.abs(c.x - 98.36) < 0.05 && Math.abs(c.y - 63.64) < 0.05 && Math.abs(c.angle - 90) < 0.01),
+      JSON.stringify(conSWT.map(c => [c.letter, +c.x.toFixed(2), +c.y.toFixed(2), +c.angle.toFixed(1)])));
+    const paths = lg.buildPiecePaths(dumpFixture, 'CRV', {});
+    check('схема: путь кривой для холста — дуга R=90 с центром (0,90)',
+      paths.length === 1 && paths[0].kind === 'arc' && Math.abs(paths[0].cx) < 0.01 && Math.abs(paths[0].cy - 90) < 0.01 && Math.abs(paths[0].r - 90) < 0.01,
+      JSON.stringify(paths));
+    check('схема: склейка STL — счётчик треугольников суммируется',
+      (() => {
+        const tri = n => { const b = new ArrayBuffer(84 + n * 50); new DataView(b).setUint32(80, n, true); return b; };
+        const merged = lg.mergeStl([tri(3), tri(4)]);
+        return merged.byteLength === 84 + 7 * 50 && new DataView(merged).getUint32(80, true) === 7;
+      })());
+  } catch (e) {
+    check('схема: дамп и оценщик', false, String(e.message));
+  }
 }
 // Фикстура повторяет формат аннотаций загружаемого пользователем скрипта (сам скрипт
 // распространяется отдельно и в репозиторий не входит).
