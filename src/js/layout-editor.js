@@ -268,10 +268,37 @@ export function createLayoutEditor({ svg, getContext, onMove, onDrop, onSelect }
     if (!piece) return;
     const world = toWorld(event);
     drag = { id, grabDX: world.x - piece.x, grabDY: world.y - piece.y, moved: false, candidate: null, genderFixes: {} };
-    svg.setPointerCapture(event.pointerId);
+    // Захват указателя может не сработать на очень быстром клике — тогда отпускание
+    // придёт не на холст; это не повод бросать перетаскивание (страхуемся ниже).
+    try { svg.setPointerCapture(event.pointerId); } catch (error) { /* без захвата тоже работает */ }
   });
 
+  // Завершить перетаскивание/панораму. Вызывается и по pointerup, и по страховкам
+  // (pointercancel, потеря захвата, движение с отпущенной кнопкой), иначе деталь
+  // «залипает» в руке и продолжает ездить за курсором.
+  function finishGesture() {
+    if (pan) { pan = null; return; }
+    if (!drag) return;
+    const { id, genderFixes, moved } = drag;
+    drag = null;
+    if (!moved) { render(); return; } // простой клик — только выбор
+    const ctx = getContext();
+    const piece = ctx.pieces.find(p => p.id === id);
+    if (!piece) { render(); return; }
+    onDrop(id, piece.x, piece.y, piece.angle, genderFixes || {});
+    render();
+  }
+
+  svg.addEventListener('pointerup', finishGesture);
+  svg.addEventListener('pointercancel', finishGesture);
+  svg.addEventListener('lostpointercapture', finishGesture);
+
   svg.addEventListener('pointermove', event => {
+    // Кнопка уже отпущена, а мы ещё «держим» — браузер не доставил pointerup.
+    if ((drag || pan) && event.pointerType === 'mouse' && event.buttons === 0) {
+      finishGesture();
+      return;
+    }
     if (pan) {
       const rect = svg.getBoundingClientRect();
       const scale = view.vw / rect.width;
@@ -320,19 +347,6 @@ export function createLayoutEditor({ svg, getContext, onMove, onDrop, onSelect }
     drag.moved = true;
     render();
     onMove(piece.id, piece.x, piece.y);
-  });
-
-  svg.addEventListener('pointerup', () => {
-    if (pan) { pan = null; return; }
-    if (!drag) return;
-    const { id, genderFixes, candidate, moved } = drag;
-    drag = null;
-    if (!moved) return; // простой клик — только выбор
-    const ctx = getContext();
-    const piece = ctx.pieces.find(p => p.id === id);
-    if (!piece) return;
-    onDrop(id, piece.x, piece.y, piece.angle, genderFixes || {});
-    render();
   });
 
   svg.addEventListener('wheel', event => {
