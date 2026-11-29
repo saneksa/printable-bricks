@@ -101,6 +101,37 @@ export function createLayoutEditor({ svg, getContext, onMove, onDrop, onSelect }
     }
   }
 
+  // Подписи торцов выбранной детали: буква A/B/C… (как в панели параметров) + цвет пола.
+  // Размер подписи постоянный на экране, поэтому считаем его в миллиметрах от масштаба.
+  function drawConnectorLabels(g, conns) {
+    const px = svg.clientWidth || 1000;
+    const font = Math.max(0.5, (11 * view.vw) / px);
+    for (const c of conns) {
+      if (!c.letter) continue;
+      const a = c.worldAngle * Math.PI / 180;
+      const cx = c.worldX + Math.cos(a) * font * 1.9;
+      const cy = c.worldY + Math.sin(a) * font * 1.9;
+      // Корень холста отражён по Y — разворачиваем подпись обратно, чтобы она читалась.
+      const wrap = document.createElementNS(NS, 'g');
+      wrap.setAttribute('transform', `translate(${cx} ${cy}) scale(1 -1)`);
+      const bubble = document.createElementNS(NS, 'circle');
+      bubble.setAttribute('r', font * 0.95);
+      bubble.setAttribute('fill', '#ffffff');
+      bubble.setAttribute('stroke', c.gender === 'Male' ? '#2f7de1' : '#e8a13c');
+      bubble.setAttribute('stroke-width', font * 0.2);
+      const text = document.createElementNS(NS, 'text');
+      text.setAttribute('text-anchor', 'middle');
+      text.setAttribute('dominant-baseline', 'central');
+      text.setAttribute('font-size', font * 1.25);
+      text.setAttribute('font-weight', '700');
+      text.setAttribute('font-family', 'system-ui, sans-serif');
+      text.setAttribute('fill', '#1d2b3a');
+      text.textContent = c.letter;
+      wrap.append(bubble, text);
+      g.appendChild(wrap);
+    }
+  }
+
   function render() {
     const ctx = getContext();
     root.replaceChildren();
@@ -141,6 +172,14 @@ export function createLayoutEditor({ svg, getContext, onMove, onDrop, onSelect }
       drawPiece(g, piece, piece.id === selectedId);
       drawConnectors(g, pieceLocalConnectors(piece), piece.id === selectedId);
       root.appendChild(g);
+    }
+
+    // Подписи торцов — поверх деталей, только у выбранной (иначе холст пестрит).
+    const selectedPiece = pieces.find(piece => piece.id === selectedId);
+    if (selectedPiece && selectedPiece.frames) {
+      const labels = document.createElementNS(NS, 'g');
+      drawConnectorLabels(labels, pieceConnectors(selectedPiece));
+      root.appendChild(labels);
     }
 
     if (drag && drag.candidate) {
