@@ -620,11 +620,15 @@ function refreshPieceGeometry(piece) {
 }
 
 // ---------- Палитра деталей с превью ----------
-// Превью строятся из того же STL, что печатается: движок прогоняет каждую форму
-// с параметрами по умолчанию, картинка кэшируется в localStorage (ключ — скрипт).
+// Превью строятся из того же STL, что печатается: движок прогоняет форму с параметрами
+// по умолчанию, картинка кэшируется в localStorage (ключ — скрипт). Рендерим ЛЕНИВО:
+// только карточки, которые реально видны на экране, по одной — иначе первый проход
+// стоил бы 58 построений движком (~1–1,5 минуты CPU) сразу при открытии вкладки.
 const thumbClient = new RenderClient(); // отдельный клиент: не отменяет рендеры деталей
 const THUMB_KEY = 'printable-bricks-thumbs-v1';
 const thumbCache = new Map(); // тип → data-URL
+const thumbWanted = new Set(); // типы, для которых превью нужно (карточка в зоне видимости)
+let thumbRunning = false;
 let thumbJob = null;
 
 function scriptSignature(text) {
@@ -644,7 +648,7 @@ function loadThumbCache(model) {
 }
 
 function saveThumbCache(model) {
-  if (!model) return;
+  if (!model || !thumbCache.size) return;
   try {
     localStorage.setItem(THUMB_KEY, JSON.stringify({
       signature: scriptSignature(model.source),
@@ -653,36 +657,53 @@ function saveThumbCache(model) {
   } catch (error) { /* хранилище переполнено — превью останутся в памяти */ }
 }
 
-// Постепенно дорисовываем превью всем формам; палитра обновляется по мере готовности.
-function ensureThumbs(model) {
-  if (thumbJob || !model) return thumbJob;
-  thumbJob = (async () => {
-    const types = model.parsed.trackTypes.map(t => String(t.value));
-    let made = 0;
-    for (const type of types) {
-      if (thumbCache.has(type)) continue;
-      setPaletteProgress(made + 1, types.length);
-      try {
-        const params = { ...model.defaults, Track_Type: type };
-        const stl = await renderOnce(model.source, railwayDefs(params, model.schema), thumbClient);
-        const url = stlPreview(stl, { color: model.color || '#f0d2a8' });
-        if (url) thumbCache.set(type, url);
-      } catch (error) { /* форма не построилась — карточка останется с заглушкой */ }
-      made++;
-      refreshPaletteImage(type);
-    }
-    setPaletteProgress(0, types.length);
-    saveThumbCache(model);
-  })();
-  return thumbJob;
+// Очередь: одна деталь за раз, между ними отдаём поток браузеру.
+async function runThumbQueue() {
+  if (thumbRunning) return;
+  thumbRunning = true;
+  const model = models.railway;
+  while (thumbWanted.size && model && models.railway === model) {
+    const type = thumbWanted.values().next().value;
+    thumbWanted.delete(type);
+    if (thumbCache.has(type)) continue;
+    setPaletteProgress(true);
+    try {
+      const params = { ...model.defaults, Track_Type: type };
+      const stl = await renderOnce(model.source, railwayDefs(params, model.schema), thumbClient);
+      const url = stlPreview(stl, { color: model.color || '#f0d2a8' });
+      if (url) {
+        thumbCache.set(type, url);
+        refreshPaletteImage(type);
+      }
+    } catch (error) { /* форма не построилась — карточка останется с заглушкой */ }
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  thumbRunning = false;
+  setPaletteProgress(false);
+  saveThumbCache(model);
+  thumbJob = Promise.resolve();
 }
 
-function setPaletteProgress(done, total) {
+function requestThumb(type) {
+  if (!type || thumbCache.has(type) || thumbWanted.has(type)) return;
+  thumbWanted.add(type);
+  thumbJob = thumbJob || runThumbQueue();
+}
+
+// Карточка просит превью, только когда попала в видимую область палитры.
+const thumbObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    thumbObserver.unobserve(entry.target);
+    requestThumb(entry.target.dataset.thumbType);
+  }
+}, { rootMargin: '160px' });
+
+function setPaletteProgress(active) {
   const el = $('palette-status');
   if (!el) return;
-  if (!done) { el.hidden = true; return; }
-  el.hidden = false;
-  el.textContent = `Готовлю превью деталей: ${done} из ${total}…`;
+  el.hidden = !active;
+  if (active) el.textContent = 'Готовлю превью видимых деталей…';
 }
 
 function refreshPaletteImage(type) {
@@ -712,7 +733,10 @@ function pieceCard(option) {
   img.height = 63;
   const url = thumbCache.get(code);
   if (url) img.src = url;
-  else card.classList.add('piece-card--pending');
+  else {
+    card.classList.add('piece-card--pending');
+    thumbObserver.observe(img); // превью попросим, когда карточка попадёт в кадр
+  }
   const caption = document.createElement('span');
   caption.className = 'piece-card__name';
   caption.textContent = name;
@@ -742,7 +766,7 @@ function buildPalette(box, model, onPick, isActive) {
     box.append(grid);
   }
   paletteModel = model;
-  ensureThumbs(model);
+  // Превью запрашиваются наблюдателем по мере попадания карточек в кадр.
 }
 
 // ---------- Панель и статус режима схемы ----------
@@ -1142,6 +1166,7 @@ function installRailwayScript(script) {
   layoutGeomCache.clear();
   layoutStlCache.clear();
   thumbCache.clear();
+  thumbWanted.clear();
   thumbJob = null;
   $('layout-palette').dataset.built = '';
   loadThumbCache(model);
