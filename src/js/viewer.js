@@ -21,7 +21,9 @@ export class Viewer {
     this.camera = new THREE.PerspectiveCamera(35, 1, 1, 5000);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
-    this.controls.maxPolarAngle = Math.PI * 0.49; // не давать камере уйти под «пол»
+    // Полный вертикальный диапазон: нужен вид снизу (осмотр нижних поверхностей и посадок).
+    // Чуть не доходя до полюса — иначе в самой нижней точке ориентация камеры вырождается.
+    this.controls.maxPolarAngle = Math.PI - 0.001;
     // Пользователь повернул/приблизил камеру сам — модель больше нельзя пере-кадрировать при каждом построении.
     this.controls.addEventListener('start', () => { this.userMoved = true; });
 
@@ -55,6 +57,18 @@ export class Viewer {
     // Рендер по требованию: кадр рисуется только когда что-то изменилось.
     const tick = () => {
       const moved = this.controls.update();
+      // Камера ниже «пола»: снизу сетка и тень оказались бы между камерой и деталью,
+      // поэтому на время вида снизу убираем их, а над полом возвращаем обратно.
+      const belowFloor = this.camera.position.y < -0.5;
+      if (this.ground.visible === belowFloor) {
+        this.ground.visible = !belowFloor;
+        this.needsRender = true;
+      }
+      const gridWanted = this.gridVisible && !belowFloor;
+      if (this.grid && this.grid.visible !== gridWanted) {
+        this.grid.visible = gridWanted;
+        this.needsRender = true;
+      }
       if (moved || this.needsRender) {
         this.renderer.render(this.scene, this.camera);
         this.needsRender = false;
@@ -140,6 +154,9 @@ export class Viewer {
   // Ставит камеру на расстояние distance от точки center и синхронно обновляет её матрицы
   // (без этого project() считал бы проекцию по устаревшей ориентации камеры — так первая модель получалась крошечной).
   applyCamera(distance, center) {
+    // «Вписать» всегда возвращает нормальную ориентацию: после вида сверху/снизу
+    // камера могла остаться с повёрнутым up, и модель выглядела бы заваленной.
+    this.camera.up.set(0, 1, 0);
     this.camera.position.copy(center).addScaledVector(VIEW_DIRECTION, distance);
     this.camera.lookAt(center);
     this.camera.near = Math.max(distance / 500, 0.5);
@@ -203,12 +220,14 @@ export class Viewer {
     this.needsRender = true;
   }
 
-  // Пресеты камеры: изометрия, вид сверху, вид сбоку. Расстояние до цели сохраняется.
+  // Пресеты камеры: изометрия, вид сверху, вид сбоку, вид снизу. Расстояние до цели сохраняется.
   setView(name) {
     const preset = {
-      iso:   { dir: VIEW_DIRECTION, up: new THREE.Vector3(0, 1, 0) },
-      top:   { dir: new THREE.Vector3(0, 1, 0.0001).normalize(), up: new THREE.Vector3(0, 0, -1) },
-      front: { dir: new THREE.Vector3(0, 0.18, 1).normalize(), up: new THREE.Vector3(0, 1, 0) },
+      iso:    { dir: VIEW_DIRECTION, up: new THREE.Vector3(0, 1, 0) },
+      top:    { dir: new THREE.Vector3(0, 1, 0.0001).normalize(), up: new THREE.Vector3(0, 0, -1) },
+      front:  { dir: new THREE.Vector3(0, 0.18, 1).normalize(), up: new THREE.Vector3(0, 1, 0) },
+      // Снизу: +X остаётся справа, передний край детали — сверху (как на проекции снизу).
+      bottom: { dir: new THREE.Vector3(0, -1, 0.0001).normalize(), up: new THREE.Vector3(0, 0, 1) },
     }[name];
     if (!preset || !this.mesh) return;
     this.controls.enableDamping = false;
