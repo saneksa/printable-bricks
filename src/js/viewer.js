@@ -47,6 +47,10 @@ export class Viewer {
 
     this.material = new THREE.MeshStandardMaterial({ color: 0x2f7de1, metalness: 0.05, roughness: 0.55 });
     this.mesh = null;
+    // Режим «скелет»: полупрозрачный корпус и подчёркнутые рёбра детали.
+    this.skeletonVisible = false;
+    this.edges = null;
+    this.edgeMaterial = new THREE.LineBasicMaterial({ color: 0x1d4f91 });
     this.userMoved = false;
     this.needsRender = true;
     this.gridVisible = true;
@@ -103,10 +107,12 @@ export class Viewer {
       this.scene.remove(this.mesh);
       this.mesh.geometry.dispose();
     }
+    this.clearEdges();
     this.mesh = new THREE.Mesh(geometry, this.material);
-    this.mesh.castShadow = true;
+    this.mesh.castShadow = !this.skeletonVisible;
     this.mesh.receiveShadow = true;
     this.scene.add(this.mesh);
+    if (this.skeletonVisible) this.buildEdges();
 
     const size = geometry.boundingBox.getSize(new THREE.Vector3());
     this.fitEnvironment(Math.max(size.x, size.y, size.z) / 2);
@@ -196,6 +202,54 @@ export class Viewer {
     shadowCamera.updateProjectionMatrix();
   }
 
+  // «Скелет»: полупрозрачный корпус плюс рёбра — грани между поверхностями,
+  // угол между которыми больше 20°. Так видны внутренние рёбра, полости и посадки,
+  // а треугольники STL не засоряют картинку.
+  clearEdges() {
+    if (!this.edges) return;
+    this.scene.remove(this.edges);
+    this.edges.geometry.dispose();
+    this.edges = null;
+  }
+
+  buildEdges() {
+    if (!this.mesh) return;
+    this.clearEdges();
+    const geometry = new THREE.EdgesGeometry(this.mesh.geometry, 20);
+    this.edges = new THREE.LineSegments(geometry, this.edgeMaterial);
+    this.edges.visible = this.skeletonVisible;
+    this.scene.add(this.edges);
+  }
+
+  setSkeleton(visible) {
+    this.skeletonVisible = !!visible;
+    if (this.skeletonVisible) {
+      // Полупрозрачный корпус: форма читается, а внутренние рёбра и полости просвечивают.
+      this.material.transparent = true;
+      this.material.opacity = 0.18;
+      this.material.depthWrite = false;
+      this.material.side = THREE.DoubleSide;
+      this.material.needsUpdate = true;
+      if (this.mesh) this.mesh.castShadow = false;
+      if (!this.edges) this.buildEdges();
+      if (this.edges) this.edges.visible = true;
+    } else {
+      this.material.transparent = false;
+      this.material.opacity = 1;
+      this.material.depthWrite = true;
+      this.material.side = THREE.FrontSide;
+      this.material.needsUpdate = true;
+      if (this.mesh) this.mesh.castShadow = true;
+      if (this.edges) this.edges.visible = false;
+    }
+    this.needsRender = true;
+    return this.skeletonVisible;
+  }
+
+  toggleSkeleton() {
+    return this.setSkeleton(!this.skeletonVisible);
+  }
+
   // Цвет модели: hex-строка вида '#f7d6a9' или '#rrggbb'; без аргумента — цвет блоков по умолчанию.
   setBodyColor(color) {
     this.material.color.set(color || '#2f7de1');
@@ -249,6 +303,8 @@ export class Viewer {
   dispose() {
     cancelAnimationFrame(this.animationId);
     this.resizeObserver.disconnect();
+    this.clearEdges();
+    this.edgeMaterial.dispose();
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

@@ -1241,6 +1241,12 @@ $('btn-view-iso').addEventListener('click', () => viewer.setView('iso'));
 $('btn-view-top').addEventListener('click', () => viewer.setView('top'));
 $('btn-view-front').addEventListener('click', () => viewer.setView('front'));
 $('btn-view-bottom').addEventListener('click', () => viewer.setView('bottom'));
+$('btn-view-skeleton').addEventListener('click', event => {
+  const button = event.currentTarget;
+  const on = viewer.toggleSkeleton();
+  button.classList.toggle('button--active', on);
+  button.setAttribute('aria-pressed', String(on));
+});
 
 // ---------- Вкладки ----------
 $('tab-blocks').addEventListener('click', () => switchModel('blocks'));

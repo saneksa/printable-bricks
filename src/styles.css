@@ -68,6 +68,7 @@ body { background: var(--bg); display: flex; flex-direction: column; }
 .button--primary:hover:not(:disabled) { background: var(--accent-dark); border-color: var(--accent-dark); color: #fff; }
 .button--ghost { background: transparent; border-color: transparent; color: var(--accent-dark); }
 .button--small { padding: 4px 10px; font-size: 13px; box-shadow: var(--shadow); }
+.button--active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-dark); }
 .buttons { display: flex; flex-wrap: wrap; gap: 5px; }
 
 .hint { margin: 6px 0 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
