@@ -14,6 +14,7 @@ const imp = f => import(pathToFileURL(path.join(jsDir, f)).href);
 const grid = await imp('grid.js');
 const { PRESETS } = await imp('presets.js');
 const sp = await imp('scad-params.js');
+const rp = await imp('railway-params.js');
 const { analyzeStl, plaGrams, fitsPrinter, formatNumber } = await imp('stl-utils.js');
 
 let failed = 0;
@@ -148,6 +149,86 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
   const islands = await run(src, sp.buildDefs({ params: defaults }, grid.gridFromRows(['#.', '.#'])));
   const a3 = analyzeStl(islands.bytes);
   check('e2e: две ячейки по диагонали — один STL из двух островов', islands.rc === 0 && Math.abs(a3.volume - 2 * 8983) < 10);
+  // e2e: мини-скрипт в формате ж/д (загружается пользователем) строится движком через defs парсера
+  const mini = `W = 10; //[5:1:20]\nTrack_Type = "box"; //[box:Куб, ball:Шар]\nif (Track_Type == "box") cube(W); else sphere(d = W);\n`;
+  try {
+    const mparsed = rp.parseRailwayScript(mini);
+    const mdefs = rp.railwayDefs({ ...mparsed.defaults, Track_Type: 'ball', W: 20 }, mparsed.schema);
+    const mr = await run(mini, mdefs);
+    const ma = mr.rc === 0 ? analyzeStl(mr.bytes) : null;
+    check('ж/д: e2e мини-скрипта через defs парсера (шар d=20)',
+      mr.rc === 0 && ma && Math.abs(ma.size[0] - 20) < 0.1 && Math.abs(ma.volume - (4 / 3) * Math.PI * 1000) < 150,
+      mr.rc === 0 ? `объём ${ma.volume.toFixed(0)}` : sp.extractErrorMessage(mr.log, mr.rc));
+  } catch (e) {
+    check('ж/д: e2e мини-скрипта через defs парсера (шар d=20)', false, String(e.message));
+  }
+}
+// Фикстура повторяет формат аннотаций загружаемого пользователем скрипта (сам скрипт
+// распространяется отдельно и в репозиторий не входит).
+const RAILWAY_FIXTURE = `// Track Customization
+Track_Type = "ABC"; //[ABC:Alpha, ABD:Beta delta, CDE:Gamma]
+Direction = "Left"; //[Left,Right]
+Both = true;
+Edge = "Rounded"; // [Square, Bevel, Rounded]
+Big_Radius = 1.5; // [1:0.1:1.5]
+Tiny_Radius = 0.3; // [0.1:0.1:0.5]
+Tint = "#f7d6a9";
+
+/* [Straight] */
+// Длина участка, кратна 18
+ABC_Length = 54; //[18:18:252]
+ABC_Connector_A = "Female"; //["Male","Female"]
+ABC_Connector_B = "Male"; //["Male","Female"]
+
+/* [Beta delta] */
+ABD_Angle = "45"; //[45,90]
+ABD_Type = "Short"; //["Short","Large"]
+ABD_Connector_A = "Female"; //["Male","Female"]
+
+module helper() { cube(1); }
+helper();
+// Служебные присваивания ПОСЛЕ первого module: парсер их не собирает
+multiCount = 5;
+TRACK_DATA = [[1, 2], [3, 4]];
+`;
+let rparsed = null;
+try { rparsed = rp.parseRailwayScript(RAILWAY_FIXTURE); } catch (error) { rparsed = error; }
+check('ж/д: скрипт разбирается без ошибок', rparsed instanceof Error ? false : true, rparsed instanceof Error ? rparsed.message : '');
+if (rparsed && !(rparsed instanceof Error)) {
+  check('ж/д: 3 типа и ровно 13 параметров — служебные присваивания после module не попали в схему',
+    rparsed.trackTypes.length === 3 && rparsed.schema.length === 13
+    && !rparsed.schema.some(p => ['multiCount', 'TRACK_DATA'].includes(p.key)),
+    `типов ${rparsed.trackTypes.length}, параметров ${rparsed.schema.length}`);
+  check('ж/д: диапазон → number, списки → select, логика → bool, цвет → hidden',
+    rparsed.schema.find(p => p.key === 'ABC_Length').kind === 'number'
+    && rparsed.schema.find(p => p.key === 'ABC_Length').min === 18
+    && rparsed.schema.find(p => p.key === 'ABC_Length').max === 252
+    && rparsed.schema.find(p => p.key === 'Track_Type').kind === 'select'
+    && rparsed.schema.find(p => p.key === 'Direction').kind === 'select'
+    && rparsed.schema.find(p => p.key === 'Both').kind === 'bool'
+    && rparsed.schema.find(p => p.key === 'Tint').kind === 'hidden');
+  check('ж/д: значения select — строки, вариант типа подписан по-русски',
+    rparsed.schema.find(p => p.key === 'ABD_Angle').options.every(o => typeof o.value === 'string')
+    && rparsed.schema.find(p => p.key === 'ABD_Angle').options[0].label === '45°'
+    && rparsed.trackTypes[0].label.includes('Alpha'));
+  check('ж/д: параметры привязаны к типу префиксом, остальные глобальные',
+    JSON.stringify(rparsed.schema.find(p => p.key === 'ABC_Length').types) === '["ABC"]'
+    && JSON.stringify(rparsed.schema.find(p => p.key === 'ABD_Type').types) === '["ABD"]'
+    && !rparsed.schema.find(p => p.key === 'Direction').types);
+  const defs = rp.railwayDefs({ ...rparsed.defaults, Track_Type: 'ABD', ABD_Angle: '90' }, rparsed.schema);
+  check('ж/д: строки в defs в кавычках, числа без кавычек, все параметры на месте',
+    defs.includes('Track_Type="ABD"') && defs.includes('ABD_Angle="90"')
+    && defs.includes('ABC_Length=54') && defs.includes('Both=true') && defs.includes('Tint="#f7d6a9"')
+    && defs.length === rparsed.schema.length);
+  check('ж/д: имя файла из кода типа и размеров',
+    rp.railwayCode({ ...rparsed.defaults, Track_Type: 'ABC', ABC_Length: 144 }, rparsed.schema) === 'BRIO_ABC_144'
+    && rp.railwayCode({ ...rparsed.defaults, Track_Type: 'ABD', ABD_Angle: '90' }, rparsed.schema) === 'BRIO_ABD_90');
+  check('ж/д: валидация состояния отбрасывает мусор и ограничивает числа',
+    JSON.stringify(rp.validateRailwayParams(rparsed.schema, { Track_Type: 'XXX', ABC_Length: 9999, Both: 'yes', Unknown: 1 }).ABC_Length) === '252'
+    && rp.validateRailwayParams(rparsed.schema, { Track_Type: 'ABD' }).Track_Type === 'ABD'
+    && rp.validateRailwayParams(rparsed.schema, { Track_Type: 'ABD' }).ABC_Length === 54);
+  check('ж/д: битый файл распознаётся с понятной ошибкой',
+    (() => { try { rp.parseRailwayScript('x = 1; // проверка короткого файла без параметров Track_Type'); return false; } catch (e) { return /Track_Type/.test(e.message); } })());
 }
 
 console.log(failed ? `\n${failed} CHECK(S) FAILED` : '\nALL CHECKS PASSED');

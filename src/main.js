@@ -1,125 +1,154 @@
-// СБОРКА СТРАНИЦЫ: состояние, редактор формы, панель параметров, построение модели и строка статуса.
+// СБОРКА СТРАНИЦЫ: вкладки моделей («Блоки», «Железная дорога»), состояние каждой модели,
+// редактор формы, панель параметров, построение модели и строка статуса.
 //
-// Перенос статического сайта (site\js\app.js) на Vite: скрипт модели импортируется как строка,
-// оформление подключается здесь же, воркер создаётся по канонической схеме Vite (render-client.js).
-import { PRESETS } from './js/presets.js';
+// Модели описаны в models.js и имеют общий контракт: состояние, схема параметров, defs
+// для движка, имя файла, строка статуса, пресеты. Общая логика ниже не знает деталей
+// конкретной модели — добавление новой модели не требует её правки.
 import {
-  cloneGrid, trimGrid, countCells, countIslands, shapeCode, shapeLabel,
-  gridWidth, gridHeight, rotateCW, mirrorX, mirrorY, resizeGrid,
+  cloneGrid, trimGrid, countCells, gridWidth, gridHeight, rotateCW, mirrorX, mirrorY, resizeGrid,
 } from './js/grid.js';
-import { parseScadDefaults, buildDefs, compatWarnings, bakeScad, PARAM_SCHEMA } from './js/scad-params.js';
-import { analyzeStl, plaGrams, formatNumber, fitsPrinter } from './js/stl-utils.js';
+import { bakeScad, compatWarnings } from './js/scad-params.js';
+import { analyzeStl } from './js/stl-utils.js';
 import { saveStl, saveText } from './js/download.js';
 import { RenderClient } from './js/render-client.js';
 import { Viewer } from './js/viewer.js';
 import { createEditor } from './js/editor.js';
 import { createParamsPanel } from './js/params-ui.js';
-import scadSource from './scad/MegaBloks_parametric.scad?raw';
+import { validateRailwayParams } from './js/railway-params.js';
+import { createBlocksModel, createRailwayModel } from './models.js';
+import blocksSource from './scad/MegaBloks_parametric.scad?raw';
 import './styles.css';
 
 const $ = id => document.getElementById(id);
 
-// ---------- Исходные данные ----------
-// Скрипт импортируется как строка; значения по умолчанию читаются из него самого.
-const source = scadSource;
-const defaults = parseScadDefaults(source);
+// Хранилища: состояние каждой модели — под своим ключом; скрипт ж/д пользователь
+// загружает вручную (лицензия автора не разрешает распространение), поэтому он тоже
+// живёт только в этом браузере.
+const SCRIPT_KEY = 'printable-bricks-railway-scad-v1';
+const MODEL_KEY = 'printable-bricks-model-v1';
 
-// ---------- Состояние ----------
-// grid[y][x]: 0 — пусто, 1 — ячейка с шипом, 2 — ячейка без шипа; y = 0 — передний (нижний) ряд.
-// params — значения скалярных параметров скрипта (список — PARAM_SCHEMA в scad-params.js).
-const state = { grid: cloneGrid(PRESETS[0].grid()), params: { ...defaults } }; // PRESETS[0] — блок 1×1
+// ---------- Реестр моделей ----------
+const models = { blocks: createBlocksModel(blocksSource) };
+models.blocks.state = loadModelState(models.blocks) || models.blocks.initialState();
 
-// ---------- Сохранение в браузере ----------
-// Состояние сохраняется в localStorage после каждого изменения и восстанавливается при следующем открытии.
-const STORAGE_KEY = 'printable-bricks-v1';
-// Проверяет сохранённые данные и применяет их. При чём угодно странном возвращает false и ничего не меняет.
-function applySaved(saved) {
+let activeId = 'blocks';
+let railwayScript = null;
+try { railwayScript = localStorage.getItem(SCRIPT_KEY); } catch (error) { /* хранилище недоступно */ }
+if (railwayScript) {
   try {
-    if (!saved || !Array.isArray(saved.grid) || saved.grid.length === 0) return false;
-    const cols = saved.grid[0].length;
-    if (saved.grid.length > 20 || cols < 1 || cols > 20) return false;
-    if (!saved.grid.every(row => row.length === cols && row.every(v => v === 0 || v === 1 || v === 2))) return false;
-    const params = { ...defaults };
-    for (const p of PARAM_SCHEMA) {
-      const value = saved.params && saved.params[p.key];
-      if (typeof value !== 'number' || !Number.isFinite(value)) return false;
-      params[p.key] = value;
-    }
-    state.grid = cloneGrid(saved.grid);
-    state.params = params;
-    return true;
+    registerRailway(railwayScript);
   } catch (error) {
-    return false;
+    try { localStorage.removeItem(SCRIPT_KEY); } catch (error2) { /* не критично */ }
   }
 }
-function loadSaved() {
+
+function registerRailway(script) {
+  const model = createRailwayModel(script);
+  model.state = loadModelState(model) || model.initialState();
+  models.railway = model;
+}
+
+function loadModelState(model) {
   try {
-    return applySaved(JSON.parse(localStorage.getItem(STORAGE_KEY)));
+    const raw = JSON.parse(localStorage.getItem(model.storageKey));
+    return model.validateState(raw);
   } catch (error) {
-    return false; // хранилище недоступно или данные повреждены — начинаем с исходной фигуры
+    return null;
   }
 }
-function saveState() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ grid: state.grid, params: state.params }));
-  } catch (error) {
-    // хранилище недоступно или переполнено — работе страницы это не мешает
-  }
-}
-// ---------- Ссылка на фигуру ----------
-// Состояние упаковывается в адрес после #m= (base64 в URL-безопасном алфавите).
+
+// Ссылка на фигуру важнее сохранения: открыв ссылку, нужно показать фигуру из неё.
 const HASH_PREFIX = '#m=';
-function encodeState() {
-  const bytes = new TextEncoder().encode(JSON.stringify({ grid: state.grid, params: state.params }));
+function encodeShare(payload) {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
-function decodeState(text) {
+function decodeShare(text) {
   const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
   const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
   return JSON.parse(new TextDecoder().decode(bytes));
 }
-// Ссылка важнее сохранения: открыв ссылку, нужно показать фигуру из неё.
 let restoredFromLink = false;
 try {
-  restoredFromLink = location.hash.startsWith(HASH_PREFIX)
-    && applySaved(decodeState(location.hash.slice(HASH_PREFIX.length)));
+  if (location.hash.startsWith(HASH_PREFIX)) {
+    const payload = decodeShare(location.hash.slice(HASH_PREFIX.length));
+    const model = payload && models[payload.model];
+    if (model) {
+      const state = model.validateState(payload);
+      if (state) {
+        model.state = state;
+        activeId = model.id;
+        restoredFromLink = true;
+      }
+    }
+  }
 } catch (error) {
   restoredFromLink = false;
 }
-if (!restoredFromLink) loadSaved();
+if (!restoredFromLink) {
+  try {
+    const saved = localStorage.getItem(MODEL_KEY);
+    if (saved && (models[saved] || saved === 'railway')) activeId = saved;
+  } catch (error) { /* хранилище недоступно */ }
+}
 
 // ---------- Объекты интерфейса ----------
 const client = new RenderClient();
 const viewer = new Viewer($('view'));
 const getTool = () => Number(document.querySelector('input[name="tool"]:checked').value);
-const editor = createEditor($('editor'), { getGrid: () => state.grid, getTool, onChange: () => changed() });
-const panel = createParamsPanel($('params'), {
-  get: key => state.params[key],
-  set: (key, value) => { state.params[key] = value; changed(); },
+const editor = createEditor($('editor'), {
+  getGrid: () => models.blocks.state.grid,
+  getTool,
+  onChange: () => changed(),
 });
+let panel = null; // панель параметров пересоздаётся при переключении модели
 
 let version = 0;         // номер текущего состояния; результат устаревшего построения игнорируется
 let refitPending = true; // перекадрировать камеру после следующего построения
 let timer = null;
-let lastGood = null;     // { version, stl, info, code } — последняя УСПЕШНАЯ модель и состояние, которому она соответствует
+let lastGood = null;     // { version, stl, code } — последняя УСПЕШНАЯ модель и состояние, которому она соответствует
 
-// Любое изменение состояния: запомнить номер версии и запланировать построение (с паузой, чтобы не строить на каждом пикселе движения ползунка).
+function activeModel() {
+  return models[activeId];
+}
+
+// Любое изменение состояния активной модели: сохранить, запланировать построение (с паузой,
+// чтобы не строить на каждом пикселе движения ползунка).
 function changed() {
-  saveState();
+  saveActive();
   version++;
   syncPresets();
   clearTimeout(timer);
   timer = setTimeout(renderNow, 150);
 }
 
-function renderNow() {
-  const grid = trimGrid(state.grid);
-  if (!grid) { setNotice('Нарисуйте хотя бы одну ячейку.'); return; }
-  let defs;
+function saveActive() {
+  const model = activeModel();
   try {
-    defs = buildDefs(state, grid);
+    if (model) localStorage.setItem(model.storageKey, JSON.stringify(model.state));
+    localStorage.setItem(MODEL_KEY, activeId);
+  } catch (error) {
+    // хранилище недоступно или переполнено — работе страницы это не мешает
+  }
+}
+
+function renderNow() {
+  const model = activeModel();
+  if (!model) {
+    setNotice('Скрипт железной дороги не загружен — выберите файл .scad в панели слева.');
+    return;
+  }
+  const st = model.state;
+  let grid = null;
+  let defs;
+  if (model.needsGrid) {
+    grid = trimGrid(st.grid);
+    if (!grid) { setNotice('Нарисуйте хотя бы одну ячейку.'); return; }
+  }
+  try {
+    defs = model.defs(st, grid);
   } catch (error) {
     setNotice(error.message);
     return;
@@ -128,7 +157,7 @@ function renderNow() {
   const builtVersion = version;
   const refit = refitPending;
   refitPending = false;
-  client.render(source, defs, result => {
+  client.render(model.source, defs, result => {
     $('spinner').hidden = true;
     if (!result.ok) {
       if (result.fatal) setEngineError(result.message);
@@ -138,26 +167,19 @@ function renderNow() {
     if (refit) viewer.userMoved = false; // форма задана заново (пресет, поворот…) — показать её целиком
     viewer.setModel(result.stl);
     const info = analyzeStl(result.stl);
-    lastGood = { version: builtVersion, stl: result.stl, info, code: shapeCode(grid) };
-
-    const notes = [];
-    if (countIslands(grid) > 1) notes.push(`Фигура распадается на ${countIslands(grid)} отдельных детали — они выйдут одним STL, но это разные предметы.`);
-    if (!fitsPrinter(info.size)) notes.push('Деталь не поместится на стол 220×220 мм — проверьте размеры своего принтера.');
-    notes.push(...compatWarnings(state.params, defaults));
-    setStatus(
-      `<b>${shapeLabel(grid)}</b> · ячеек: ${countCells(grid)} · ${info.size.map(v => formatNumber(v)).join(' × ')} мм · `
-      + `объём ${formatNumber(info.volume / 1000, 2)} см³ · ≈ ${formatNumber(plaGrams(info.volume), 0)} г PLA · `
-      + `построено за ${formatNumber(result.totalMs / 1000, 2)} с`,
-      notes,
-    );
+    lastGood = { version: builtVersion, stl: result.stl, code: model.code(st, grid) };
+    const notes = model.notes(st, grid, info);
+    if (model.compatWarnings) notes.push(...compatWarnings(st.params, model.defaults));
+    setStatus(model.statusHtml(st, grid, info, result.totalMs), notes);
   });
 }
 
-// Кнопки скачивания. STL отдаётся только для модели, соответствующей ТЕКУЩЕМУ состоянию;
-// SCAD — для любой непустой фигуры (движок его не строит).
+// ---------- Строка статуса и плашки ----------
 function syncExport() {
+  const model = activeModel();
   $('btn-export-stl').disabled = !lastGood || lastGood.version !== version;
-  $('btn-export-scad').disabled = countCells(state.grid) === 0;
+  const noShape = !model || (model.needsGrid && countCells(trimGrid(model.state.grid)) === 0);
+  $('btn-export-scad').disabled = noShape;
 }
 function setStatus(html, notes = []) {
   $('status-line').innerHTML = html;
@@ -183,107 +205,285 @@ function setError(text) {
 function setEngineError(text) {
   setError(
     `Движок OpenSCAD не запустился (${text}).\n`
-    + 'Обновите страницу (F5). Если не поможет: запускайте сайт через start.bat или командой '
-    + 'node tools\\serve.mjs, а не двойным щелчком по index.html, и проверьте, что файлы '
-    + 'vendor\\openscad\\openscad.js и openscad.wasm на месте.',
+    + 'Обновите страницу (F5). Если не поможет: запустите сайт командой yarn start, '
+    + 'а не двойным щелчком по index.html, и проверьте, что файлы '
+    + 'vendor/openscad/openscad.js и openscad.wasm на месте.',
   );
   // Строка статуса тоже не должна отправлять пользователя крутить настройки.
   $('status-line').textContent = 'Модель не построена: не запустился движок. Что делать — в красном сообщении выше.';
 }
 
-// Подсветить тот пресет, чья форма в точности совпадает с текущей. Пустые ряды и столбцы по краям не считаются.
-function syncPresets() {
-  const current = JSON.stringify(trimGrid(state.grid));
-  for (const button of $('presets').children) {
-    const preset = PRESETS.find(p => p.id === button.dataset.id);
-    button.classList.toggle('preset--active', JSON.stringify(trimGrid(preset.grid())) === current);
-  }
+// ---------- Панель параметров ----------
+function buildPanel() {
+  const model = activeModel();
+  if (!model) { $('params').replaceChildren(); panel = null; return; }
+  panel = createParamsPanel($('params'), {
+    schema: model.schema,
+    get: key => model.state.params[key],
+    set: (key, value) => {
+      model.state.params[key] = value;
+      if (key === 'Track_Type') { syncRailwayTypeSelect(); panel.refresh(); } // видимость параметров типа
+      changed();
+    },
+    isVisible: key => {
+      if (key === 'Track_Type') return false; // выбор типа — большой список слева, в панели он лишний
+      const entry = model.schema.find(p => p.key === key);
+      if (!entry) return true;
+      if (entry.kind === 'hidden') return false; // служебные (цвет предпросмотра и т. п.)
+      if (!entry.types) return true;
+      return entry.types.includes(String(model.state.params.Track_Type));
+    },
+  });
 }
 
 // ---------- Пресеты ----------
-function syncFieldSize() {
-  $('grid-width').value = gridWidth(state.grid);
-  $('grid-depth').value = gridHeight(state.grid);
+function renderPresets() {
+  const model = activeModel();
+  const blocksBox = $('presets');
+  const railBox = $('railway-presets');
+  blocksBox.replaceChildren();
+  railBox.replaceChildren();
+  if (!model) return;
+  if (model.needsGrid) {
+    for (const preset of model.gridPresets) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'preset';
+      button.dataset.id = preset.id;
+      button.textContent = preset.label;
+      button.title = preset.title;
+      button.__preset = preset;
+      button.addEventListener('click', () => {
+        if (activeId !== 'blocks') return;
+        model.state.grid = cloneGrid(preset.grid());
+        syncFieldSize();
+        editor.refresh();
+        refitPending = true;
+        changed();
+      });
+      blocksBox.append(button);
+    }
+  } else {
+    for (const preset of model.paramPresets) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'preset';
+      button.textContent = preset.label;
+      button.title = `Тип: ${preset.label}`;
+      button.__preset = preset;
+      button.addEventListener('click', () => {
+        if (activeId !== 'railway') return;
+        model.state.params = validateRailwayParams(model.schema, { ...model.defaults, ...preset.params });
+        syncRailwayTypeSelect();
+        panel.refresh();
+        refitPending = true;
+        changed();
+      });
+      railBox.append(button);
+    }
+  }
 }
-// Кнопки преобразования меняют сетку целиком: перерисовать поле и перекадрировать камеру.
+
+// Подсветить пресет, соответствующий текущей фигуре/типу
+function syncPresets() {
+  const model = activeModel();
+  if (!model) return;
+  if (model.needsGrid) {
+    const current = JSON.stringify(trimGrid(model.state.grid));
+    for (const button of $('presets').children) {
+      button.classList.toggle('preset--active', JSON.stringify(trimGrid(button.__preset.grid())) === current);
+    }
+  } else {
+    // Пресет активен, если все его ключевые параметры совпадают с текущими
+    for (const button of $('railway-presets').children) {
+      const presetParams = Object.entries(button.__preset.params);
+      const matches = presetParams.every(([key, value]) => String(model.state.params[key]) === String(value));
+      button.classList.toggle('preset--active', matches);
+    }
+  }
+}
+
+// ---------- Выпадающий список типов ж/д ----------
+function buildRailwayTypeSelect(model) {
+  const select = $('railway-type');
+  select.replaceChildren();
+  const byCode = new Map(model.parsed.trackTypes.map(o => [String(o.value), o]));
+  for (const group of model.parsed.groups) {
+    const og = document.createElement('optgroup');
+    og.label = group.label;
+    for (const code of group.codes) {
+      const option = byCode.get(code);
+      if (!option) continue;
+      const el = document.createElement('option');
+      el.value = String(option.value);
+      el.textContent = option.label;
+      og.append(el);
+    }
+    select.append(og);
+  }
+  select.value = String(model.state.params.Track_Type);
+  select.onchange = () => {
+    model.state.params.Track_Type = select.value;
+    panel.refresh();
+    changed();
+  };
+}
+function syncRailwayTypeSelect() {
+  const model = activeModel();
+  if (model && model.id === 'railway') $('railway-type').value = String(model.state.params.Track_Type);
+}
+
+// ---------- Переключение вкладок ----------
+function switchModel(id) {
+  if (id !== 'railway' && !models[id]) return;
+  activeId = id;
+  const model = activeModel();
+  $('tab-blocks').classList.toggle('tab--active', id === 'blocks');
+  $('tab-railway').classList.toggle('tab--active', id === 'railway');
+  $('blocks-controls').hidden = id !== 'blocks';
+  $('railway-controls').hidden = id !== 'railway';
+  $('railway-upload').hidden = !!models.railway;
+  $('railway-setup').hidden = !models.railway;
+  viewer.setBodyColor(model && model.color);
+  viewer.setGridVisible(model ? model.needsGrid : false);
+  renderPresets();
+  buildPanel();
+  if (model) {
+    if (model.needsGrid) { syncFieldSize(); editor.refresh(); }
+    if (id === 'railway') buildRailwayTypeSelect(model);
+  }
+  changed();
+}
+
+// ---------- Блоки: размер поля и преобразования сетки ----------
+function syncFieldSize() {
+  const grid = models.blocks.state.grid;
+  $('grid-width').value = gridWidth(grid);
+  $('grid-depth').value = gridHeight(grid);
+}
 function transformGrid(transform) {
-  state.grid = transform(state.grid);
+  if (activeId !== 'blocks') return;
+  models.blocks.state.grid = transform(models.blocks.state.grid);
   syncFieldSize();
   editor.refresh();
   refitPending = true;
   changed();
 }
-$('presets').replaceChildren(...PRESETS.map(preset => {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'preset';
-  button.dataset.id = preset.id;
-  button.textContent = preset.label;
-  button.title = preset.title;
-  button.addEventListener('click', () => transformGrid(() => cloneGrid(preset.grid())));
-  return button;
-}));
-
-// ---------- Размер поля ----------
-// Меняется по событию change (число введено целиком); содержимое остаётся у левого нижнего угла.
 function resizeField() {
+  if (activeId !== 'blocks') return;
   const clamp = (id, fallback) => Math.min(20, Math.max(1, Math.round(Number($(id).value) || fallback)));
-  const width = clamp('grid-width', gridWidth(state.grid));
-  const depth = clamp('grid-depth', gridHeight(state.grid));
-  state.grid = resizeGrid(state.grid, width, depth);
+  const width = clamp('grid-width', gridWidth(models.blocks.state.grid));
+  const depth = clamp('grid-depth', gridHeight(models.blocks.state.grid));
+  models.blocks.state.grid = resizeGrid(models.blocks.state.grid, width, depth);
   transformGrid(grid => grid);
 }
 $('grid-width').addEventListener('change', resizeField);
 $('grid-depth').addEventListener('change', resizeField);
 
-// ---------- Кнопки ----------
 const fillAll = value => grid => grid.map(row => row.map(() => value));
 $('btn-fill').addEventListener('click', () => transformGrid(fillAll(1)));
 $('btn-clear').addEventListener('click', () => transformGrid(fillAll(0)));
 $('btn-rotate').addEventListener('click', () => transformGrid(rotateCW));
 $('btn-mirror-x').addEventListener('click', () => transformGrid(mirrorX));
 $('btn-mirror-y').addEventListener('click', () => transformGrid(mirrorY));
-$('btn-fit').addEventListener('click', () => viewer.frame());
 
-// ---------- Запуск ----------
-syncFieldSize();
-editor.refresh();
-changed();
+// ---------- Кнопки просмотра ----------
+$('btn-fit').addEventListener('click', () => viewer.frame());
+$('btn-view-iso').addEventListener('click', () => viewer.setView('iso'));
+$('btn-view-top').addEventListener('click', () => viewer.setView('top'));
+$('btn-view-front').addEventListener('click', () => viewer.setView('front'));
+
+// ---------- Вкладки ----------
+$('tab-blocks').addEventListener('click', () => switchModel('blocks'));
+$('tab-railway').addEventListener('click', () => switchModel('railway'));
+
+// ---------- Загрузка скрипта ж/д ----------
+function installRailwayScript(script) {
+  const model = createRailwayModel(script);
+  models.railway = model;
+  model.state = loadModelState(model) || model.initialState();
+  railwayScript = script;
+  try {
+    localStorage.setItem(SCRIPT_KEY, script);
+  } catch (error) {
+    // хранилище переполнено — скрипт не сохранится между сессиями, но сейчас работает
+  }
+  switchModel('railway');
+  return model;
+}
+$('btn-load-script').addEventListener('click', () => $('railway-script-file').click());
+$('btn-change-script').addEventListener('click', () => $('railway-script-file').click());
+$('railway-script-file').addEventListener('change', async event => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = ''; // чтобы можно было выбрать тот же файл повторно
+  if (!file) return;
+  let script;
+  try {
+    script = await file.text();
+  } catch (error) {
+    setError('Не удалось прочитать файл скрипта.');
+    return;
+  }
+  let model;
+  try {
+    model = installRailwayScript(script);
+  } catch (error) {
+    setError(`Скрипт не подошёл: ${error.message}`);
+    return;
+  }
+  setNotice(`Скрипт загружен: ${model.parsed.trackTypes.length} типов деталей.`);
+});
+
+// ---------- Сброс ----------
+$('btn-reset-params').addEventListener('click', () => {
+  const model = activeModel();
+  if (!model) return;
+  model.state.params = { ...model.defaults };
+  panel.refresh();
+  if (model.id === 'railway') syncRailwayTypeSelect();
+  changed();
+});
+$('btn-reset-all').addEventListener('click', () => {
+  const model = activeModel();
+  if (!model) return;
+  if (!window.confirm('Вернуть форму и настройки к исходным? Текущая фигура будет потеряна.')) return;
+  model.state = model.initialState();
+  panel.refresh();
+  if (model.needsGrid) { syncFieldSize(); editor.refresh(); }
+  if (model.id === 'railway') syncRailwayTypeSelect();
+  refitPending = true;
+  changed();
+});
 
 // ---------- Скачивание ----------
 // STL — это ровно та модель, что показана в 3D: строить её заново не нужно.
 $('btn-export-stl').addEventListener('click', () => {
   if (!lastGood || lastGood.version !== version) return;
-  saveStl(lastGood.stl, `MegaBloks_${lastGood.code}.stl`);
+  saveStl(lastGood.stl, `${lastGood.code}.stl`);
 });
 // SCAD — копия скрипта с записанными в него текущими значениями: открывается в настольном OpenSCAD.
 $('btn-export-scad').addEventListener('click', () => {
-  const grid = trimGrid(state.grid);
-  if (!grid) return;
-  // ВАЖНО: use_cell_map и cell_map стоят ПОСЛЕ ...state.params. Иначе их перезаписали бы значения
-  // из state.params, а там лежит маска по умолчанию из скрипта.
-  const scad = bakeScad(source, { ...state.params, use_cell_map: true, cell_map: grid });
-  saveText(scad, `MegaBloks_${shapeCode(grid)}.scad`);
+  const model = activeModel();
+  if (!model) return;
+  if (model.needsGrid) {
+    const grid = trimGrid(model.state.grid);
+    if (!grid) return;
+    // ВАЖНО: use_cell_map и cell_map стоят ПОСЛЕ ...state.params. Иначе их перезаписали бы значения
+    // из state.params, а там лежит маска по умолчанию из скрипта.
+    saveText(bakeScad(model.source, { ...model.state.params, use_cell_map: true, cell_map: grid }), `${model.code(model.state, grid)}.scad`);
+  } else {
+    saveText(bakeScad(model.source, model.state.params), `${model.code(model.state)}.scad`);
+  }
 });
 
-// ---------- Сброс ----------
-// «Сбросить настройки»: только параметры, форма не меняется.
-$('btn-reset-params').addEventListener('click', () => {
-  state.params = { ...defaults };
-  panel.refresh(); // поля панели читают значения через get() — их достаточно перерисовать
-  changed();
-});
-// «Начать заново»: параметры и форма (блок 1×1). Спрашиваем подтверждение: нарисованное будет потеряно.
-$('btn-reset-all').addEventListener('click', () => {
-  if (!window.confirm('Вернуть форму и настройки к исходным? Текущая фигура будет потеряна.')) return;
-  state.params = { ...defaults };
-  panel.refresh();
-  transformGrid(() => cloneGrid(PRESETS[0].grid()));
-});
-
+// ---------- Ссылка на фигуру ----------
 $('btn-share').hidden = false;
 $('btn-share').addEventListener('click', async () => {
-  const url = `${location.origin}${location.pathname}${HASH_PREFIX}${encodeState()}`;
+  const model = activeModel();
+  if (!model) return;
+  const payload = { model: model.id, params: model.state.params };
+  if (model.needsGrid) payload.grid = model.state.grid;
+  const url = `${location.origin}${location.pathname}${HASH_PREFIX}${encodeShare(payload)}`;
   try {
     await navigator.clipboard.writeText(url);
     $('btn-share').textContent = 'Ссылка скопирована';
@@ -293,12 +493,34 @@ $('btn-share').addEventListener('click', async () => {
   setTimeout(() => { $('btn-share').textContent = 'Скопировать ссылку на фигуру'; }, 2000);
 });
 
-// Отладочный интерфейс для автоматических проверок (PLAN_SITE.md, этап 10). На работу страницы не влияет.
+// ---------- Запуск ----------
+syncFieldSize();
+editor.refresh();
+switchModel(activeId);
+
+// Отладочный интерфейс для автоматических проверок. На работу страницы не влияет.
 window.__mb = {
-  state,
+  get state() { const model = activeModel(); return model ? model.state : null; },
+  get model() { return activeModel(); },
+  get models() { return models; },
+  get defaults() { return models.blocks.defaults; },
   viewer,
-  defaults,
   renderNow,
   get lastGood() { return lastGood; },
-  defs: () => buildDefs(state, trimGrid(state.grid)),
+  defs: () => {
+    const model = activeModel();
+    if (!model) return [];
+    const grid = model.needsGrid ? trimGrid(model.state.grid) : null;
+    return model.defs(model.state, grid);
+  },
+  // Отладочная установка скрипта ж/д (тот же путь, что у кнопки загрузки): true или текст ошибки
+  loadRailwayScript: script => {
+    try {
+      const model = installRailwayScript(script);
+      setNotice(`Скрипт загружен: ${model.parsed.trackTypes.length} типов деталей.`);
+      return true;
+    } catch (error) {
+      return String(error.message);
+    }
+  },
 };

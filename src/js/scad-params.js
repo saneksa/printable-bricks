@@ -74,6 +74,7 @@ export function formatScadValue(value) {
     if (!Number.isFinite(value)) throw new Error('Недопустимое числовое значение параметра');
     return String(value); // всегда с точкой, независимо от локали
   }
+  if (typeof value === 'string') return `"${value}"`; // строковые параметры -D (тип детали и т. п.)
   if (Array.isArray(value)) return '[' + value.map(formatScadValue).join(',') + ']';
   throw new Error('Недопустимый тип значения параметра');
 }

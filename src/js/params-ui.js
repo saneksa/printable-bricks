@@ -1,15 +1,27 @@
-// Панель параметров: строит элементы управления по схеме PARAM_SCHEMA (scad-params.js)
-// и сообщает приложению о каждом изменении через set(key, value). Значения берутся через get(key).
+// Панель параметров: строит элементы управления по схеме (блоки — PARAM_SCHEMA с группами,
+// ж/д — плоская схема из railway-params.js) и сообщает приложению о каждом изменении через
+// set(key, value). Значения берутся через get(key).
+// Три вида полей: number (ползунок + число), select (выпадающий список), bool (флажок).
+// Видимость строки на лету определяет isVisible(key): у ж/д показываются только параметры
+// выбранного типа детали.
 import { PARAM_SCHEMA, GROUP_ORDER, GROUP_LABELS } from './scad-params.js';
 
-// createParamsPanel(container, { get, set })
-//   get(key)        → текущее значение параметра (число)
-//   set(key, value) → записать новое значение (вызывается на каждое движение ползунка)
-// Возвращает { refresh() } — обновить поля после внешнего изменения значений (сброс, загрузка сохранения).
-export function createParamsPanel(container, { get, set }) {
-  const inputs = new Map(); // key → { range, number }
+// createParamsPanel(container, { schema, get, set, isVisible })
+//   schema         → список записей {key, kind?, label, default, options?, min/max/step?, help?, unit?}
+//                    (для блоков — PARAM_SCHEMA, kind подразумевается 'number')
+//   get(key)       → текущее значение параметра
+//   set(key, value)→ записать новое значение (вызывается на каждое изменение поля)
+//   isVisible(key) → (необязательно) показывать ли строку; переоценивается в refresh()
+// Возвращает { refresh() } — обновить поля и видимость после внешнего изменения значений.
+export function createParamsPanel(container, { schema, get, set, isVisible }) {
+  const rows = new Map(); // key → { row, range?, number?, select?, checkbox? }
+  const useGroups = schema === PARAM_SCHEMA;
 
-  function buildRow(param) {
+  function setVisible(row, key) {
+    row.style.display = isVisible && !isVisible(key) ? 'none' : '';
+  }
+
+  function buildNumberRow(param) {
     const row = document.createElement('div');
     row.className = 'param';
 
@@ -41,41 +53,113 @@ export function createParamsPanel(container, { get, set }) {
       const value = Number(raw);
       if (raw !== '' && Number.isFinite(value)) set(param.key, value);
     };
-    // Ползунок и число показывают одно и то же значение: двигаем ползунок — число обновляется, и наоборот.
     range.addEventListener('input', () => { number.value = range.value; apply(range.value); });
     number.addEventListener('input', () => { range.value = number.value; apply(number.value); });
 
     row.append(head, range, help);
-    inputs.set(param.key, { range, number });
+    rows.set(param.key, { row, range, number });
     return row;
   }
 
-  container.replaceChildren();
-  for (const group of GROUP_ORDER) {
-    const params = PARAM_SCHEMA.filter(p => p.group === group);
-    if (!params.length) continue;
-    let parent = container;
-    if (group === 'expert') {
-      parent = document.createElement('details');
-      parent.className = 'more';
-      const summary = document.createElement('summary');
-      summary.textContent = GROUP_LABELS[group];
-      parent.appendChild(summary);
-      container.appendChild(parent);
-    } else {
-      const title = document.createElement('h3');
-      title.className = 'param-group';
-      title.textContent = GROUP_LABELS[group];
-      container.appendChild(title);
+  function buildSelectRow(param) {
+    const row = document.createElement('div');
+    row.className = 'param';
+
+    const head = document.createElement('div');
+    head.className = 'param__head';
+    const label = document.createElement('label');
+    label.htmlFor = `p-${param.key}`;
+    label.textContent = param.label;
+    head.append(label);
+
+    const select = document.createElement('select');
+    select.id = `p-${param.key}`;
+    for (const option of param.options) {
+      const el = document.createElement('option');
+      el.value = String(option.value);
+      el.textContent = option.label;
+      select.append(el);
     }
-    for (const param of params) parent.appendChild(buildRow(param));
+    select.addEventListener('change', () => set(param.key, select.value));
+
+    row.append(head, select);
+    if (param.help) {
+      const help = document.createElement('p');
+      help.className = 'param__help';
+      help.textContent = param.help;
+      row.append(help);
+    }
+    rows.set(param.key, { row, select });
+    return row;
+  }
+
+  function buildBoolRow(param) {
+    const row = document.createElement('div');
+    row.className = 'param';
+
+    const label = document.createElement('label');
+    label.className = 'param__bool';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.id = `p-${param.key}`;
+    checkbox.addEventListener('change', () => set(param.key, checkbox.checked));
+    const text = document.createElement('span');
+    text.textContent = param.label;
+    label.append(checkbox, text);
+
+    row.append(label);
+    if (param.help) {
+      const help = document.createElement('p');
+      help.className = 'param__help';
+      help.textContent = param.help;
+      row.append(help);
+    }
+    rows.set(param.key, { row, checkbox });
+    return row;
+  }
+
+  function buildRow(param) {
+    const kind = param.kind || 'number';
+    if (kind === 'select') return buildSelectRow(param);
+    if (kind === 'bool') return buildBoolRow(param);
+    return buildNumberRow(param);
+  }
+
+  container.replaceChildren();
+  if (useGroups) {
+    for (const group of GROUP_ORDER) {
+      const params = schema.filter(p => p.group === group);
+      if (!params.length) continue;
+      let parent = container;
+      if (group === 'expert') {
+        parent = document.createElement('details');
+        parent.className = 'more';
+        const summary = document.createElement('summary');
+        summary.textContent = GROUP_LABELS[group];
+        parent.appendChild(summary);
+        container.appendChild(parent);
+      } else {
+        const title = document.createElement('h3');
+        title.className = 'param-group';
+        title.textContent = GROUP_LABELS[group];
+        container.appendChild(title);
+      }
+      for (const param of params) parent.appendChild(buildRow(param));
+    }
+  } else {
+    for (const param of schema) container.appendChild(buildRow(param));
   }
 
   function refresh() {
-    for (const [key, { range, number }] of inputs) {
+    for (const [key, elements] of rows) {
       const value = get(key);
-      range.value = String(value);
-      number.value = String(value);
+      if (elements.range) {
+        elements.range.value = String(value);
+        elements.number.value = String(value);
+      }
+      if (elements.select) elements.select.value = String(value);
+      if (elements.checkbox) elements.checkbox.checked = !!value;
+      setVisible(elements.row, key);
     }
   }
   refresh();

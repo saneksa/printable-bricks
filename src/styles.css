@@ -200,3 +200,39 @@ input[type="number"] {
   .panel--shape .hint { display: block; margin-bottom: 8px; }
   .panel--shape .buttons { justify-content: flex-start; }
 }
+
+/* ---------- Вкладки моделей ---------- */
+.topbar__left { display: flex; align-items: center; gap: 16px; min-width: 0; flex-wrap: wrap; }
+.tabs { display: flex; gap: 4px; }
+.tab {
+  padding: 7px 14px; border-radius: 8px; border: 1px solid transparent;
+  background: none; font: inherit; font-size: 14px; color: var(--muted); cursor: pointer;
+}
+.tab:hover { color: var(--text); }
+.tab--active {
+  background: var(--accent-soft); color: var(--accent-dark);
+  border-color: var(--accent); font-weight: 600;
+}
+
+/* ---------- Загрузка скрипта и настройка железной дороги ---------- */
+.upload {
+  padding: 14px; border: 1.5px dashed var(--line-strong, #b6c0cf); border-radius: 10px;
+  display: grid; gap: 8px; justify-items: start;
+}
+.upload__title { font-weight: 600; margin: 0; }
+.upload__hint { font-size: 13px; color: var(--muted); margin: 0; line-height: 1.45; }
+.railway-head { display: grid; gap: 4px; margin-bottom: 10px; }
+.railway-head__label { font-size: 13px; color: var(--muted); }
+#railway-type {
+  padding: 8px; border: 1px solid var(--line); border-radius: 8px;
+  font: inherit; background: #fff; width: 100%;
+}
+.railway-actions { margin-top: 10px; }
+
+/* ---------- Поля select и checkbox в панели параметров ---------- */
+.param select {
+  width: 100%; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px;
+  font: inherit; background: #fff;
+}
+.param__bool { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+.param__bool input { width: 16px; height: 16px; accent-color: var(--accent); }

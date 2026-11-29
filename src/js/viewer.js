@@ -46,6 +46,7 @@ export class Viewer {
     this.mesh = null;
     this.userMoved = false;
     this.needsRender = true;
+    this.gridVisible = true;
 
     this.resizeObserver = new ResizeObserver(() => { this.resize(); this.needsRender = true; });
     this.resizeObserver.observe(container);
@@ -161,6 +162,7 @@ export class Viewer {
     this.grid.material.transparent = true;
     this.grid.material.opacity = 0.8;
     this.grid.position.y = -0.01;
+    this.grid.visible = this.gridVisible;
     this.scene.add(this.grid);
 
     const center = this.mesh ? new THREE.Box3().setFromObject(this.mesh).getCenter(new THREE.Vector3()) : new THREE.Vector3();
@@ -174,6 +176,43 @@ export class Viewer {
     shadowCamera.near = radius * 0.5;
     shadowCamera.far = radius * 10;
     shadowCamera.updateProjectionMatrix();
+  }
+
+  // Цвет модели: hex-строка вида '#f7d6a9' или '#rrggbb'; без аргумента — цвет блоков по умолчанию.
+  setBodyColor(color) {
+    this.material.color.set(color || '#2f7de1');
+    this.needsRender = true;
+  }
+
+  // Показать/скрыть сетку «пола» (у ж/д она не привязана к шагу детали).
+  setGridVisible(visible) {
+    this.gridVisible = !!visible;
+    if (this.grid) this.grid.visible = this.gridVisible;
+    this.needsRender = true;
+  }
+
+  // Пресеты камеры: изометрия, вид сверху, вид сбоку. Расстояние до цели сохраняется.
+  setView(name) {
+    const preset = {
+      iso:   { dir: VIEW_DIRECTION, up: new THREE.Vector3(0, 1, 0) },
+      top:   { dir: new THREE.Vector3(0, 1, 0.0001).normalize(), up: new THREE.Vector3(0, 0, -1) },
+      front: { dir: new THREE.Vector3(0, 0.18, 1).normalize(), up: new THREE.Vector3(0, 1, 0) },
+    }[name];
+    if (!preset || !this.mesh) return;
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = true;
+    const target = this.controls.target.clone();
+    const distance = Math.max(this.camera.position.distanceTo(target), 10);
+    this.camera.up.copy(preset.up);
+    this.camera.position.copy(target).addScaledVector(preset.dir, distance);
+    this.camera.lookAt(target);
+    this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld(true);
+    this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+    this.controls.update();
+    this.userMoved = true; // пользователь выбрал ракурс — не пере-кадрировать при следующем построении
+    this.needsRender = true;
   }
 
   dispose() {
