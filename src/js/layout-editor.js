@@ -192,15 +192,36 @@ export function createLayoutEditor({ svg, getContext, onMove, onDrop, onSelect }
       ring.setAttribute('stroke-width', 3);
       root.appendChild(ring);
     }
+
+    // Подсветка торца, который «держат»: именно он стыкуется в первую очередь.
+    if (drag && drag.heldIndex != null && drag.heldIndex >= 0) {
+      const draggedPiece = pieces.find(piece => piece.id === drag.id);
+      const held = draggedPiece && draggedPiece.frames ? pieceConnectors(draggedPiece)[drag.heldIndex] : null;
+      if (held) {
+        const px = svg.clientWidth || 1000;
+        const font = Math.max(0.5, (11 * view.vw) / px);
+        const halo = document.createElementNS(NS, 'circle');
+        halo.setAttribute('cx', held.worldX);
+        halo.setAttribute('cy', held.worldY);
+        halo.setAttribute('r', font * 1.25);
+        halo.setAttribute('fill', 'none');
+        halo.setAttribute('stroke', '#2f7de1');
+        halo.setAttribute('stroke-width', font * 0.35);
+        halo.setAttribute('stroke-dasharray', `${font * 0.5} ${font * 0.4}`);
+        root.appendChild(halo);
+      }
+    }
   }
 
-  // Поиск ближайшего торца для стыковки. Совместные торцы — всегда штекер↔гнездо,
-  // но у перетаскиваемой детали пол можно подстроить (параметр разъёма), поэтому
-  // пара с одинаковым полом тоже годится — её пол перевернётся при прилипании.
-  function findSnap(piece, ctx) {
+  // Поиск ближайшего торца для стыковки. Приоритет — у торца, за который взялись
+  // (он ближе всех к курсору): сложную деталь удобно цеплять именно этим концом,
+  // а не тем, который случайно оказался ближе к чужому торцу.
+  function findSnap(piece, ctx, heldIndex = -1) {
     const myConns = pieceConnectors(piece);
     let best = null;
-    for (const c1 of myConns) {
+    let bestHeld = null;
+    for (let index = 0; index < myConns.length; index++) {
+      const c1 = myConns[index];
       for (const other of ctx.pieces) {
         if (other.id === piece.id || !other.frames) continue;
         for (const c2 of pieceConnectors(other)) {
@@ -208,12 +229,26 @@ export function createLayoutEditor({ svg, getContext, onMove, onDrop, onSelect }
           if (sameGender && !c1.paramKey) continue; // пол не подстроить — такая стыковка невозможна
           const dist = Math.hypot(c1.worldX - c2.worldX, c1.worldY - c2.worldY);
           if (dist >= SNAP_DIST) continue;
+          const candidate = { dist, mine: c1, target: c2, sameGender, mineIndex: index };
           // при равном расстоянии предпочитаем готовую пару штекер↔гнездо
           const better = !best || dist < best.dist - 0.001
             || (Math.abs(dist - best.dist) <= 0.001 && best.sameGender && !sameGender);
-          if (better) best = { dist, mine: c1, target: c2, sameGender };
+          if (better) best = candidate;
+          if (index === heldIndex && (!bestHeld || dist < bestHeld.dist)) bestHeld = candidate;
         }
       }
+    }
+    return bestHeld || best;
+  }
+
+  // Индекс торца, который «держат»: ближайший к курсору.
+  function nearestConnectorIndex(piece, pointer) {
+    const conns = pieceConnectors(piece);
+    let best = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < conns.length; i++) {
+      const d = Math.hypot(conns[i].worldX - pointer.x, conns[i].worldY - pointer.y);
+      if (d < bestDist) { bestDist = d; best = i; }
     }
     return best;
   }
@@ -253,9 +288,10 @@ export function createLayoutEditor({ svg, getContext, onMove, onDrop, onSelect }
     const world = toWorld(event);
     let nx = world.x - drag.grabDX;
     let ny = world.y - drag.grabDY;
-    // пробуем прилипнуть: временная позиция и поиск ближайшего совместного торца
+    // пробуем прилипнуть: временная позиция и поиск торца с приоритетом «взятого»
     piece.x = nx; piece.y = ny;
-    const snap = findSnap(piece, ctx);
+    drag.heldIndex = nearestConnectorIndex(piece, world);
+    const snap = findSnap(piece, ctx, drag.heldIndex);
     if (snap) {
       // кадр прилипания: мой торец на место чужого, углы противоположны
       const pieceAngle = norm(snap.target.worldAngle + 180 - snap.mine.angle);
