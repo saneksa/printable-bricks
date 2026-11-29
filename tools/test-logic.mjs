@@ -193,20 +193,6 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
   }
   // ---------- layout-geometry: дамп и оценщик торцов дороги ----------
   const lg = await imp('layout-geometry.js');
-  // Дамп фикстуры собирается программно (структура повторяет echo скрипта конфигуратора)
-  const mkCmd = (id, kind, values) => [id, [kind, Object.entries(values)]];
-  const dumpFixture = {
-    width: 40,
-    radii: { Short: 90 },
-    sets: {
-      STR: [mkCmd('straight', 'straight', { length: 54, parent: null, connectorA: 'Female', connectorB: 'Male' })],
-      CRV: [mkCmd('curve', 'curve', { curveType: 'Short', curveDir: 'Left', curveAngle: 90, parent: null, connectorA: 'Female', connectorB: 'Male' })],
-      SWT: [
-        mkCmd('main', 'straight', { length: 144, parent: null, connectorA: 'Female', connectorB: 'Male' }),
-        mkCmd('branch', 'curve', { curveType: 'Short', curveDir: 'Left', curveAngle: 45, parent: { parentId: 'main', jointSrc: 0.5, jointDest: 0, jointRot: 45 }, connectorB: 'Male' }),
-      ],
-    },
-  };
   const LAYOUT_FIXTURE = [
     'TRACK_WIDTH = 40;',
     'CURVE_RADII = [["Short", 90]];',
@@ -219,35 +205,66 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
     '];',
   ].join('\n');
   try {
-    const dump = lg.parseLayoutDump('журнал\nMBLAYOUT=["width",40,"radii",[["Short",90]],"sets",[["STR",[]]]];\n');
-    check('схема: парсер дампа читает плоский echo-журнал', dump.width === 40 && dump.radii.Short === 90 && Object.keys(dump.sets).length === 1);
+    // Журнал в формате движка: `ECHO: "MBW=", …`, по одной форме на строку,
+    // parent — список пар, отсутствующие значения — undef.
+    const rawLog = [
+      'ECHO: "MBW=", [40, [["Short", 90]]]',
+      'ECHO: "MBD=", ["STR", [["straight", ["straight", [["length", 54], ["parent", undef], ["connectorA", "Female"], ["connectorB", "Male"]]]]]]',
+      'ECHO: "MBD=", ["CRV", [["curve", ["curve", [["curveType", "Short"], ["curveDir", "Left"], ["curveAngle", 90], ["parent", null], ["connectorA", "Female"], ["connectorB", "Male"]]]]]]',
+      'ECHO: "MBD=", ["SWT", [["main", ["straight", [["length", 144], ["parent", null], ["connectorA", "Female"], ["connectorB", "Male"]]]], '
+        + '["anchor", ["anchor", [["pos", [46, 0, 0]], ["parent", null]]]], '
+        + '["branch", ["curve", [["curveType", "Short"], ["curveDir", "Left"], ["curveAngle", 45], ["parent", [["parentId", "anchor"], ["jointSrc", 0], ["jointDest", 0], ["jointRot", 45]]], ["connectorB", "Male"]]]]]]',
+    ].join('\n');
+    const dump = lg.parseLayoutDump(rawLog);
+    const branchEntry = dump.sets.SWT.find(c => c[0] === 'branch')[1][1];
+    const mainEntry = dump.sets.SWT.find(c => c[0] === 'main')[1][1];
+    check('схема: парсер читает построчный журнал (MBW=/MBD=, undef→null, parent-пары)',
+      dump.width === 40 && dump.radii.Short === 90 && dump.sets.STR && dump.sets.CRV
+      && branchEntry.some(([key, value]) => key === 'parent' && value[0][0] === 'parentId' && value[0][1] === 'anchor')
+      && mainEntry.some(([key, value]) => key === 'parent' && value === null));
     const letters = lg.parseSlotLetters(LAYOUT_FIXTURE);
     check('схема: буквы разъёмов извлечены (включая тернарники STR)',
       JSON.stringify(letters.STR) === JSON.stringify({ straight: { conA: 'A', conB: 'B' } })
       && letters.SWT.main.conA === 'A' && letters.SWT.main.conB === 'B' && letters.SWT.branch.conB === 'B');
-    const conSTR = lg.buildConnectorFrames(dumpFixture, letters, 'STR', {});
-    check('схема: торцы прямой A(0,0)180 B(54,0)0',
-      conSTR.length === 2 && conSTR[0].letter === 'A' && conSTR[0].x === 0 && conSTR[0].angle === 180
-      && conSTR[1].letter === 'B' && conSTR[1].x === 54 && conSTR[1].angle === 0,
+    // Ось пути = внутренний радиус + половина ширины (90 + 20 = 110), угол 0 = +Y.
+    const conSTR = lg.buildConnectorFrames(dump, letters, 'STR', {});
+    check('схема: торцы прямой A(0,0)180 B(0,54)0 (путь вдоль +Y)',
+      conSTR.length === 2 && conSTR[0].letter === 'A' && conSTR[0].x === 0 && conSTR[0].y === 0 && conSTR[0].angle === 180
+      && conSTR[1].letter === 'B' && conSTR[1].x === 0 && conSTR[1].y === 54 && conSTR[1].angle === 0,
       JSON.stringify(conSTR.map(c => [c.letter, c.x, c.y, c.angle])));
-    const conCRV = lg.buildConnectorFrames(dumpFixture, letters, 'CRV', {});
-    check('схема: торец кривой 90° R=90 → (90,90) уг=90',
-      conCRV.length === 2 && Math.abs(conCRV[1].x - 90) < 0.01 && Math.abs(conCRV[1].y - 90) < 0.01 && Math.abs(conCRV[1].angle - 90) < 0.01,
+    const conCRV = lg.buildConnectorFrames(dump, letters, 'CRV', {});
+    check('схема: кривая 90° влево R_ось=110 → (−110, 110) уг=90',
+      conCRV.length === 2 && Math.abs(conCRV[1].x - -110) < 0.01 && Math.abs(conCRV[1].y - 110) < 0.01 && Math.abs(conCRV[1].angle - 90) < 0.01,
       JSON.stringify(conCRV.map(c => [c.letter, c.x.toFixed(1), c.y.toFixed(1), c.angle])));
-    const conSWT = lg.buildConnectorFrames(dumpFixture, letters, 'SWT', {});
-    check('схема: стрелка — ветка через parent → (98.36, 63.64) уг=90',
-      conSWT.length === 3 && conSWT.some(c => c.letter === 'B' && c.x === 144 && c.angle === 0)
-      && conSWT.some(c => c.letter === 'B' && Math.abs(c.x - 98.36) < 0.05 && Math.abs(c.y - 63.64) < 0.05 && Math.abs(c.angle - 90) < 0.01),
+    const conSWT = lg.buildConnectorFrames(dump, letters, 'SWT', {});
+    check('схема: ветка стрелки через якорь (46,0) и поворот 45° → (−31.78, 32.22) уг=90',
+      conSWT.length === 3 && conSWT.some(c => c.letter === 'B' && c.x === 0 && c.y === 144 && c.angle === 0)
+      && conSWT.some(c => c.letter === 'B' && Math.abs(c.x - -31.78) < 0.05 && Math.abs(c.y - 32.22) < 0.05 && Math.abs(c.angle - 90) < 0.01),
       JSON.stringify(conSWT.map(c => [c.letter, +c.x.toFixed(2), +c.y.toFixed(2), +c.angle.toFixed(1)])));
-    const paths = lg.buildPiecePaths(dumpFixture, 'CRV', {});
-    check('схема: путь кривой для холста — дуга R=90 с центром (0,90)',
-      paths.length === 1 && paths[0].kind === 'arc' && Math.abs(paths[0].cx) < 0.01 && Math.abs(paths[0].cy - 90) < 0.01 && Math.abs(paths[0].r - 90) < 0.01,
+    const paths = lg.buildPiecePaths(dump, 'CRV', {});
+    check('схема: путь кривой для холста — дуга R_ось=110 с центром (−110, 0)',
+      paths.length === 1 && paths[0].kind === 'arc' && Math.abs(paths[0].cx - -110) < 0.01 && Math.abs(paths[0].cy) < 0.01 && Math.abs(paths[0].r - 110) < 0.01,
       JSON.stringify(paths));
     check('схема: склейка STL — счётчик треугольников суммируется',
       (() => {
         const tri = n => { const b = new ArrayBuffer(84 + n * 50); new DataView(b).setUint32(80, n, true); return b; };
         const merged = lg.mergeStl([tri(3), tri(4)]);
         return merged.byteLength === 84 + 7 * 50 && new DataView(merged).getUint32(80, true) === 7;
+      })());
+    check('схема: склейка STL — тело переносится и поворачивается на место в схеме',
+      (() => {
+        // один треугольник (0,0), (10,0), (0,10); ставим его в (100,−50) с поворотом 90°
+        const body = new ArrayBuffer(84 + 50);
+        const src = new DataView(body);
+        src.setUint32(80, 1, true);
+        [[0, 0], [10, 0], [0, 10]].forEach(([x, y], i) => {
+          src.setFloat32(84 + 12 + i * 12, x, true);
+          src.setFloat32(84 + 16 + i * 12, y, true);
+        });
+        const merged = new DataView(lg.mergeStl([body], [{ x: 100, y: -50, angle: 90 }]));
+        const placed = [0, 1, 2].map(i => [merged.getFloat32(84 + 12 + i * 12, true), merged.getFloat32(84 + 16 + i * 12, true)]);
+        const want = [[100, -50], [100, -40], [90, -50]];
+        return placed.every((p, i) => Math.abs(p[0] - want[i][0]) < 1e-3 && Math.abs(p[1] - want[i][1]) < 1e-3);
       })());
   } catch (e) {
     check('схема: дамп и оценщик', false, String(e.message));

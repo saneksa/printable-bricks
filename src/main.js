@@ -14,7 +14,12 @@ import { RenderClient } from './js/render-client.js';
 import { Viewer } from './js/viewer.js';
 import { createEditor } from './js/editor.js';
 import { createParamsPanel } from './js/params-ui.js';
-import { validateRailwayParams } from './js/railway-params.js';
+import { validateRailwayParams, railwayDefs, railwayStatusLabel } from './js/railway-params.js';
+import {
+  scriptWithLayoutDump, parseLayoutDump,
+  buildConnectorFrames, buildPiecePaths, mergeStl,
+} from './js/layout-geometry.js';
+import { createLayoutEditor } from './js/layout-editor.js';
 import { createBlocksModel, createLegoModel, createRailwayModel } from './models.js';
 import blocksSource from './scad/MegaBloks_parametric.scad?raw';
 import legoSource from './scad/Lego_parametric.scad?raw';
@@ -74,10 +79,16 @@ function decodeShare(text) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 let restoredFromLink = false;
+let pendingLayoutRaw = null; // раскладка из ссылки: применится, когда скрипт ж/д будет готов
 try {
   if (location.hash.startsWith(HASH_PREFIX)) {
     const payload = decodeShare(location.hash.slice(HASH_PREFIX.length));
     const model = payload && models[payload.model];
+    if (payload && payload.model === 'railway' && Array.isArray(payload.layout)) {
+      pendingLayoutRaw = payload.layout;
+      activeId = 'railway';
+      restoredFromLink = true;
+    }
     if (model) {
       const state = model.validateState(payload);
       if (state) {
@@ -99,7 +110,54 @@ if (!restoredFromLink) {
 
 // ---------- Объекты интерфейса ----------
 const client = new RenderClient();
+const dumpClient = new RenderClient(); // отдельный клиент для дампа раскладки: не отменяется рендерами деталей
 const viewer = new Viewer($('view'));
+function layoutGetContext() {
+  if (!models.railway) return null;
+  return {
+    pieces: layout.pieces,
+    selectedId: layout.selectedId,
+  };
+}
+// Мировые кадры разъёмов из локальных (piece.frames считаются по дампу варианта параметров)
+function refreshPieceConnectors() {
+  for (const piece of layout.pieces) {
+    if (!piece.frames) continue;
+    const cosA = Math.cos(piece.angle * Math.PI / 180);
+    const sinA = Math.sin(piece.angle * Math.PI / 180);
+    piece.__conns = piece.frames.map(c => {
+      const gender = c.paramKey && piece.params[c.paramKey] !== undefined ? piece.params[c.paramKey] : c.gender;
+      return {
+        ...c, gender, pieceId: piece.id,
+        worldX: piece.x + c.x * cosA - c.y * sinA,
+        worldY: piece.y + c.x * sinA + c.y * cosA,
+        worldAngle: ((c.angle + piece.angle) % 360 + 360) % 360,
+      };
+    });
+  }
+}
+const layoutEditor = createLayoutEditor({
+  svg: $('layout-canvas'),
+  getContext: layoutGetContext,
+  onMove: () => {
+    // Снимок для «Отменить» — один на перетаскивание, а не на каждый пиксель.
+    if (!layout.dragging) { layoutSnapshot(); layout.dragging = true; }
+    refreshPieceConnectors();
+    setLayoutStatus();
+    layoutSave();
+  },
+  onDrop: (id, x, y, angle, genderFixes) => {
+    layout.dragging = false;
+    refreshPieceConnectors();
+    layoutSave();
+    setLayoutStatus();
+    if (Object.keys(genderFixes).length) buildLayoutPanel();
+  },
+  onSelect: id => {
+    layout.selectedId = id;
+    buildLayoutPanel();
+  },
+});
 const getTool = () => Number(document.querySelector('input[name="tool"]:checked').value);
 const editor = createEditor($('editor'), {
   getGrid: () => {
@@ -165,6 +223,8 @@ function renderNow() {
   refitPending = false;
   client.render(model.source, defs, result => {
     $('spinner').hidden = true;
+    // Открыта схема дороги: одиночная деталь не нужна — не перебиваем ни 3D, ни статус схемы.
+    if (railwayMode === 'layout' && model.id === 'railway') return;
     if (!result.ok) {
       if (result.fatal) setEngineError(result.message);
       else setError(result.message);
@@ -353,17 +413,491 @@ function switchModel(id) {
   $('blocks-controls').hidden = !(model && model.needsGrid);
   $('railway-controls').hidden = id !== 'railway';
   $('railway-upload').hidden = !!models.railway;
-  $('railway-setup').hidden = !models.railway;
+  $('railway-setup').hidden = !models.railway || railwayMode === 'layout';
+  $('railway-layout').hidden = !models.railway || railwayMode !== 'layout';
+  const layoutActive = id === 'railway' && railwayMode === 'layout';
+  $('view').hidden = layoutActive;
+  $('layout-view').hidden = !layoutActive;
+  $('hint-piece').hidden = layoutActive;
+  $('hint-layout').hidden = !layoutActive;
+  $('export-actions').hidden = layoutActive;
   viewer.setBodyColor(model && model.color);
   viewer.setGridVisible(!!(model && model.needsGrid));
   if (model && model.needsGrid) viewer.setGridPitch(model.gridPitch);
+  $('railway-mode-toggle').hidden = !models.railway;
   renderPresets();
   buildPanel();
-  if (model) {
-    if (model.needsGrid) { syncFieldSize(); editor.refresh(); }
-    if (id === 'railway') buildRailwayTypeSelect(model);
+  if (layoutActive) {
+    buildLayoutPanel();
+    layoutEditor.refresh();
+    setLayoutStatus();
+  } else {
+    if (model) {
+      if (model.needsGrid) { syncFieldSize(); editor.refresh(); }
+      if (id === 'railway') buildRailwayTypeSelect(model);
+    }
   }
-  changed();
+  // Детали ж/д рендерятся по своим событиям (установка скрипта, изменение параметров, выход
+  // из режима схемы) — переключение вкладок не должно отменять дамп/рендер схемы.
+  if (id === 'railway' && railwayMode === 'piece' && model) changed();
+  else if (id !== 'railway') changed();
+  else layoutSave();
+}
+
+// ---------- Режимы вкладки ж/д ----------
+let railwayMode = 'piece'; // 'piece' | 'layout'
+
+function setRailwayMode(mode) {
+  railwayMode = mode;
+  $('railway-mode-piece').classList.toggle('tab--active', mode === 'piece');
+  $('railway-mode-layout').classList.toggle('tab--active', mode === 'layout');
+  $('railway-setup').hidden = mode !== 'piece';
+  $('railway-layout').hidden = mode !== 'layout';
+  const layoutActive = railwayMode === 'layout';
+  $('view').hidden = layoutActive;
+  $('layout-view').hidden = !layoutActive;
+  $('hint-piece').hidden = layoutActive;
+  $('hint-layout').hidden = !layoutActive;
+  $('export-actions').hidden = layoutActive;
+  if (layoutActive) {
+    buildLayoutPanel();
+    refreshPieceConnectors();
+    layoutEditor.refresh();
+    setLayoutStatus();
+    layoutSave();
+    for (const piece of layout.pieces) refreshPieceGeometry(piece);
+  } else {
+    const model = models.railway;
+    if (model) buildRailwayTypeSelect(model);
+    buildPanel();
+    changed();
+  }
+}
+$('railway-mode-piece').addEventListener('click', () => setRailwayMode('piece'));
+$('railway-mode-layout').addEventListener('click', () => { switchModel('railway'); setRailwayMode('layout'); });
+
+// ---------- Схема дороги: состояние ----------
+const layout = { pieces: [], selectedId: null, nextId: 1, undoStack: [] };
+const LAYOUT_STORAGE_KEY = 'printable-bricks-layout-v1';
+// Только сохраняемые данные детали: кадры и пути пересчитываются из скрипта.
+function layoutData() {
+  return layout.pieces.map(p => ({
+    id: p.id, type: p.type, params: p.params, x: p.x, y: p.y, angle: p.angle,
+  }));
+}
+function layoutSnapshot() {
+  layout.undoStack.push(JSON.stringify(layoutData()));
+  if (layout.undoStack.length > 25) layout.undoStack.shift();
+}
+function layoutSave() {
+  try { localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layoutData())); } catch (error) { /* хранилище недоступно */ }
+}
+function layoutLoad() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAYOUT_STORAGE_KEY));
+    if (Array.isArray(raw)) {
+      layout.pieces = raw;
+      // id сохранённых деталей могут быть больше 1 — продолжаем нумерацию после максимума
+      layout.nextId = layout.pieces.reduce((max, p) => Math.max(max, Number(p.id) || 0), 0) + 1;
+    }
+  } catch (error) { /* повреждено — начинаем с пустой */ }
+}
+function layoutChanged() {
+  layoutSave();
+  refreshPieceConnectors();
+  setLayoutStatus();
+  layoutEditor.render();
+}
+
+// Проверка раскладки из ссылки: незнакомые типы и битые координаты отбрасываются.
+function normalizeLayout(raw) {
+  const model = models.railway;
+  if (!model || !Array.isArray(raw)) return null;
+  const types = new Set(model.parsed.trackTypes.map(t => String(t.value)));
+  const pieces = [];
+  for (const p of raw) {
+    if (!p || typeof p !== 'object' || !types.has(String(p.type))) continue;
+    if (![p.x, p.y, p.angle].every(v => typeof v === 'number' && Number.isFinite(v))) continue;
+    const type = String(p.type);
+    pieces.push({
+      id: pieces.length + 1,
+      type,
+      params: validateRailwayParams(model.schema, { ...model.defaults, ...(p.params || {}), Track_Type: type }),
+      x: p.x,
+      y: p.y,
+      angle: p.angle,
+    });
+  }
+  return pieces.length ? pieces : null;
+}
+
+// Отложенная раскладка из ссылки (или ожидающая загрузки скрипта).
+function applyPendingLayout() {
+  if (!pendingLayoutRaw || !models.railway) return false;
+  const pieces = normalizeLayout(pendingLayoutRaw);
+  pendingLayoutRaw = null;
+  if (!pieces) return false;
+  layout.pieces = pieces;
+  layout.nextId = pieces.length + 1;
+  layoutSave();
+  switchModel('railway');
+  setRailwayMode('layout');
+  for (const piece of layout.pieces) refreshPieceGeometry(piece);
+  return true;
+}
+
+// ---------- Дампы раскладки ----------
+// Дамп командных наборов зависит от параметров детали (длины, углы, типы кривых),
+// поэтому считается на каждый уникальный вариант «тип+параметры»: скрипт с echo-дампом
+// прогоняется через движок с -D подстановками значений пользователя. Пол разъёмов на
+// геометрию не влияет — из defs он исключён, чтобы варианты, отличающиеся только полом,
+// не плодили дампы. Дампы идут очередью на одном клиенте: render() отменяет предыдущий
+// запуск, поэтому параллелить нельзя. Отдельный клиент (dumpClient) нужен, чтобы
+// рендеры деталей (client) дамп не отменяли.
+let layoutDumpTail = Promise.resolve();
+const layoutGeomCache = new Map(); // defs-ключ варианта → Promise<{frames, paths}>
+
+function runLayoutDump(defs) {
+  const model = models.railway;
+  const run = layoutDumpTail.then(() => new Promise((resolve, reject) => {
+    dumpClient.render(scriptWithLayoutDump(model.source), defs, result => {
+      try {
+        if (!result.ok) throw new Error(result.message || 'движок вернул ошибку');
+        resolve(parseLayoutDump(result.log));
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }));
+  layoutDumpTail = run.then(() => {}, () => {});
+  return run;
+}
+
+function ensurePieceGeometry(piece) {
+  const model = models.railway;
+  if (!model) return Promise.reject(new Error('Скрипт не загружен'));
+  const defs = railwayDefs(piece.params, model.schema)
+    .filter(def => !/_Connector_[A-H]=/.test(def)); // пол разъёма геометрию не меняет
+  const key = defs.join('\n');
+  if (!layoutGeomCache.has(key)) {
+    const promise = runLayoutDump(defs).then(dump => ({
+      width: dump.width,
+      frames: buildConnectorFrames(dump, model.slotLetters, piece.type, piece.params),
+      paths: buildPiecePaths(dump, piece.type, piece.params),
+    })).catch(error => {
+      layoutGeomCache.delete(key);
+      throw error;
+    });
+    layoutGeomCache.set(key, promise);
+  }
+  return layoutGeomCache.get(key);
+}
+
+// Пересчитать кадры детали (с паузой — ползунки параметра меняют значение много раз подряд)
+function refreshPieceGeometry(piece) {
+  clearTimeout(piece.__geomTimer);
+  piece.__geomTimer = setTimeout(() => {
+    ensurePieceGeometry(piece).then(geom => {
+      if (piece.frames === geom.frames && piece.paths === geom.paths) return;
+      piece.width = geom.width;
+      piece.frames = geom.frames;
+      piece.paths = geom.paths;
+      refreshPieceConnectors();
+      setLayoutStatus();
+      layoutEditor.render();
+    }).catch(error => setNotice(`Не удалось разобрать форму «${piece.type}»: ${error.message}`));
+  }, 100);
+}
+
+// ---------- Панель и статус режима схемы ----------
+function buildLayoutPanel() {
+  const model = models.railway;
+  const addSelect = $('layout-add-type');
+  if (addSelect.options.length !== model.parsed.trackTypes.length) {
+    addSelect.replaceChildren();
+    const byCode = new Map(model.parsed.trackTypes.map(o => [String(o.value), o]));
+    for (const group of model.parsed.groups) {
+      const og = document.createElement('optgroup');
+      og.label = group.label;
+      for (const code of group.codes) {
+        const option = byCode.get(code);
+        if (!option) continue;
+        const el = document.createElement('option');
+        el.value = String(option.value);
+        el.textContent = option.label;
+        og.append(el);
+      }
+      addSelect.append(og);
+    }
+  }
+  const selected = layout.pieces.find(p => p.id === layout.selectedId);
+  if (selected) {
+    panel = createParamsPanel($('params'), {
+      schema: model.schema,
+      groupOrder: model.groups && model.groups.order,
+      groupLabels: model.groups && model.groups.labels,
+      get: key => selected.params[key],
+      set: (key, value) => {
+        selected.params[key] = value;
+        refreshPieceGeometry(selected); // длина/угол меняют геометрию — пересчитать кадры
+        layoutChanged();
+      },
+      isVisible: key => {
+        if (key === 'Track_Type') return false;
+        const entry = model.schema.find(p => p.key === key);
+        if (!entry) return true;
+        if (entry.kind === 'hidden') return false;
+        if (!entry.types) return true;
+        return entry.types.includes(String(selected.params.Track_Type));
+      },
+    });
+  } else {
+    panel = null;
+    $('params').replaceChildren();
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = 'Выберите деталь на схеме — её параметры появятся здесь.';
+    $('params').appendChild(hint);
+  }
+  syncLayoutActions();
+}
+
+// Кнопки, которым нужна выбранная деталь.
+function syncLayoutActions() {
+  const has = layout.selectedId !== null && layout.pieces.some(p => p.id === layout.selectedId);
+  $('btn-layout-delete').disabled = !has;
+  $('btn-layout-rotate-left').disabled = !has;
+  $('btn-layout-rotate-right').disabled = !has;
+}
+
+function setLayoutStatus() {
+  if (layout.pieces.some(p => !p.frames)) { $('status-line').textContent = 'Разбираю формы деталей…'; return; }
+  const open = layoutOpenEnds();
+  $('status-line').textContent = `Деталей: ${layout.pieces.length} · Открытых торцов: ${open.length}`;
+  renderLayoutEnds(open);
+}
+
+// Панель под палитрой: сколько торцов свободно и где ближайшая пара для стыковки.
+function renderLayoutEnds(open = layoutOpenEnds()) {
+  const el = $('layout-ends');
+  if (!layout.pieces.length) {
+    el.textContent = '';
+    el.hidden = true;
+    return;
+  }
+  const males = open.filter(c => c.gender === 'Male').length;
+  const parts = [`Свободных торцов: ${open.length} (штекеров ${males}, гнёзд ${open.length - males})`];
+  let best = null;
+  for (let i = 0; i < open.length; i++) {
+    for (let j = i + 1; j < open.length; j++) {
+      const a = open[i], b = open[j];
+      if (a.pieceId === b.pieceId || a.gender === b.gender) continue;
+      const d = Math.hypot(a.worldX - b.worldX, a.worldY - b.worldY);
+      if (!best || d < best.d) best = { d, a, b };
+    }
+  }
+  if (best) parts.push(`ближайший свободный торец другой детали — ${Math.round(best.d)} мм`);
+  el.textContent = parts.join(' · ');
+  el.hidden = false;
+}
+
+// Открытые торцы: не заняты другими деталями. Совместные торцы смотрят в
+// противоположные стороны (разница углов 180°), поэтому проверяем именно это.
+function layoutConnectorsAll() {
+  const model = models.railway;
+  const all = [];
+  for (const piece of layout.pieces) {
+    for (const c of piece.__conns || []) all.push(c);
+  }
+  return all;
+}
+function layoutOpenEnds() {
+  const all = layoutConnectorsAll();
+  const open = [];
+  for (const c of all) {
+    const mate = all.find(o => o.pieceId !== c.pieceId
+      && Math.hypot(o.worldX - c.worldX, o.worldY - c.worldY) < 0.5
+      && Math.abs(Math.abs(norm180(o.worldAngle - c.worldAngle)) - 180) < 1
+      && o.gender !== c.gender);
+    if (!mate) open.push(c);
+  }
+  return open;
+}
+function norm180(a) { a = ((a % 360) + 360) % 360; return a > 180 ? a - 360 : a; }
+
+// ---------- Кнопки схемы ----------
+$('btn-layout-add').addEventListener('click', () => {
+  const model = models.railway;
+  if (!model) return;
+  layoutSnapshot();
+  const type = String($('layout-add-type').value || 'STR');
+  const piece = {
+    id: layout.nextId++,
+    type,
+    params: { ...model.defaults, Track_Type: type },
+    x: 40 + (layout.pieces.length % 5) * 60,
+    y: -40 - Math.floor(layout.pieces.length / 5) * 60,
+    angle: 0,
+  };
+  layout.pieces.push(piece);
+  layout.selectedId = piece.id;
+  buildLayoutPanel();
+  layoutEditor.render();
+  layoutChanged();
+  refreshPieceGeometry(piece);
+});
+$('btn-layout-delete').addEventListener('click', () => {
+  if (layout.selectedId === null) return;
+  layoutSnapshot();
+  layout.pieces = layout.pieces.filter(p => p.id !== layout.selectedId);
+  layout.selectedId = null;
+  buildLayoutPanel();
+  layoutEditor.render();
+  layoutChanged();
+});
+$('btn-layout-undo').addEventListener('click', () => {
+  if (!layout.undoStack.length) return;
+  layout.pieces = JSON.parse(layout.undoStack.pop());
+  layout.selectedId = null;
+  buildLayoutPanel();
+  layoutEditor.render();
+  layoutChanged();
+  for (const piece of layout.pieces) refreshPieceGeometry(piece);
+});
+$('btn-layout-clear').addEventListener('click', () => {
+  if (!layout.pieces.length) return;
+  layoutSnapshot();
+  layout.pieces = [];
+  layout.selectedId = null;
+  buildLayoutPanel();
+  layoutEditor.render();
+  layoutChanged();
+});
+// Поворот выбранной детали на 15°: нужен для свободных (непристыкованных) деталей.
+function rotateSelected(step) {
+  const piece = layout.pieces.find(p => p.id === layout.selectedId);
+  if (!piece) return;
+  layoutSnapshot();
+  piece.angle = ((piece.angle + step) % 360 + 360) % 360;
+  layoutChanged();
+}
+$('btn-layout-rotate-left').addEventListener('click', () => rotateSelected(-15));
+$('btn-layout-rotate-right').addEventListener('click', () => rotateSelected(15));
+$('btn-layout-fit').addEventListener('click', () => layoutFit());
+function layoutFit() {
+  if (!layout.pieces.length) return;
+  let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  for (const piece of layout.pieces) {
+    const half = (piece.width || 40) / 2;
+    for (const p of piece.paths || []) {
+      const pts = p.kind === 'straight'
+        ? [{ x: p.x1, y: p.y1 }, { x: p.x2, y: p.y2 }]
+        : [{ x: p.cx + p.r, y: p.cy }, { x: p.cx - p.r, y: p.cy }, { x: p.cx, y: p.cy + p.r }, { x: p.cx, y: p.cy - p.r }];
+      for (const pt of pts) {
+        const w = rotP2(pt, piece.angle);
+        const x = piece.x + w.x, y = piece.y + w.y;
+        minX = Math.min(minX, x - half); maxX = Math.max(maxX, x + half);
+        minY = Math.min(minY, y - half); maxY = Math.max(maxY, y + half);
+      }
+    }
+  }
+  if (minX > maxX) return;
+  const pad = 30;
+  const width = Math.max(maxX - minX + pad * 2, 120);
+  const height = Math.max(maxY - minY + pad * 2, 120);
+  const svg = $('layout-canvas');
+  const aspect = svg.clientHeight ? svg.clientWidth / svg.clientHeight : 1.5;
+  const vw = Math.max(width, height * aspect);
+  const vh = vw / aspect;
+  // Корень холста зеркален по Y, поэтому верхняя граница мира — это −vy.
+  layoutEditor.setView({
+    vx: (minX + maxX) / 2 - vw / 2,
+    vy: -maxY - (vh - height) / 2,
+    vw,
+  });
+}
+function rotP2(p, aDeg) {
+  const a = aDeg * Math.PI / 180;
+  return { x: p.x * Math.cos(a) - p.y * Math.sin(a), y: p.x * Math.sin(a) + p.y * Math.cos(a) };
+}
+$('btn-change-script-2').addEventListener('click', () => $('railway-script-file').click());
+
+// ---------- Экспорт дороги ----------
+// Текстовый чек-лист деталей: что и в каком количестве печатать.
+$('btn-layout-parts').addEventListener('click', () => {
+  const model = models.railway;
+  if (!model || !layout.pieces.length) return;
+  const variants = new Map();
+  for (const piece of layout.pieces) {
+    const key = piece.type + '|' + JSON.stringify(piece.params);
+    const entry = variants.get(key) || { piece, count: 0 };
+    entry.count++;
+    variants.set(key, entry);
+  }
+  const lines = [`Схема дороги: деталей ${layout.pieces.length}, вариантов ${variants.size}`, ''];
+  for (const { piece, count } of variants.values()) {
+    lines.push(`${railwayStatusLabel(piece.params)} — ${count} шт.`);
+  }
+  lines.push('', 'В слайсере разбейте STL дороги на части и разложите по столам.');
+  saveText(lines.join('\n'), `BRIO_layout_${layout.pieces.length}дет.txt`);
+});
+
+// Кеш построенных вариантов деталей между экспортами: тип+параметры → STL.
+const layoutStlCache = new Map();
+
+$('btn-layout-stl').addEventListener('click', async () => {
+  const model = models.railway;
+  if (!model || !layout.pieces.length) return;
+  const button = $('btn-layout-stl');
+  button.disabled = true;
+  const progress = $('layout-progress');
+  progress.hidden = false;
+  try {
+    // Одинаковые детали строим один раз: ключ — тип + параметры.
+    const variants = new Map(); // ключ → { piece, count }
+    for (const piece of layout.pieces) {
+      const key = piece.type + '|' + JSON.stringify(piece.params);
+      const entry = variants.get(key) || { piece, count: 0 };
+      entry.count++;
+      variants.set(key, entry);
+    }
+    const total = variants.size;
+    let done = 0;
+    for (const [key, { piece }] of variants) {
+      if (layoutStlCache.has(key)) continue;
+      progress.textContent = `Строю детали: ${done + 1} из ${total}…`;
+      const defs = railwayDefs(piece.params, model.schema);
+      layoutStlCache.set(key, await renderOnce(model.source, defs));
+      done++;
+    }
+    // Раскладка: по телу на каждую деталь схемы (одно тело может использоваться многократно).
+    const buffers = [];
+    const placements = [];
+    for (const piece of layout.pieces) {
+      const key = piece.type + '|' + JSON.stringify(piece.params);
+      buffers.push(layoutStlCache.get(key));
+      placements.push({ x: piece.x, y: piece.y, angle: piece.angle });
+    }
+    const merged = mergeStl(buffers, placements);
+    saveStl(merged, `BRIO_layout_${layout.pieces.length}дет.stl`);
+    // показать дорогу в 3D
+    viewer.setModel(merged);
+    progress.hidden = true;
+    setNotice(`Готово: ${layout.pieces.length} деталей, ${total} уникальных вариантов — STL скачан.`);
+  } catch (error) {
+    progress.hidden = true;
+    setError(`Не удалось построить дорогу: ${error.message}`);
+  }
+  button.disabled = false;
+});
+
+function renderOnce(source, defs) {
+  return new Promise((resolve, reject) => {
+    client.render(source, defs, result => {
+      if (result.ok) resolve(result.stl);
+      else reject(new Error(result.message || 'движок вернул ошибку'));
+    });
+  });
 }
 
 // ---------- Сеточные модели: размер поля и преобразования сетки ----------
@@ -422,6 +956,11 @@ function installRailwayScript(script) {
   const model = createRailwayModel(script);
   models.railway = model;
   model.state = loadModelState(model) || model.initialState();
+  // команды нового скрипта другие — кеш геометрии схемы больше не годится
+  layoutGeomCache.clear();
+  layoutStlCache.clear();
+  for (const piece of layout.pieces) { delete piece.frames; delete piece.paths; }
+  refreshPieceConnectors();
   railwayScript = script;
   try {
     localStorage.setItem(SCRIPT_KEY, script);
@@ -429,6 +968,8 @@ function installRailwayScript(script) {
     // хранилище переполнено — скрипт не сохранится между сессиями, но сейчас работает
   }
   switchModel('railway');
+  changed(); // построить деталь из нового скрипта (switchModel для ж/д построение не запускает)
+  if (pendingLayoutRaw) applyPendingLayout(); // ссылка содержала раскладку, а скрипт загрузили только сейчас
   return model;
 }
 $('btn-load-script').addEventListener('click', () => $('railway-script-file').click());
@@ -501,8 +1042,25 @@ $('btn-share').hidden = false;
 $('btn-share').addEventListener('click', async () => {
   const model = activeModel();
   if (!model) return;
-  const payload = { model: model.id, params: model.state.params };
-  if (model.needsGrid) payload.grid = model.state.grid;
+  let payload;
+  if (railwayMode === 'layout' && model.id === 'railway' && layout.pieces.length) {
+    // В режиме схемы ссылка несёт всю раскладку: тип, положение и только изменённые
+    // относительно значений по умолчанию параметры (иначе ссылка вырастает в килобайты).
+    const defaults = model.defaults;
+    payload = {
+      model: 'railway',
+      layout: layout.pieces.map(p => {
+        const params = {};
+        for (const [key, value] of Object.entries(p.params)) {
+          if (defaults[key] !== value) params[key] = value;
+        }
+        return { type: p.type, params, x: +p.x.toFixed(2), y: +p.y.toFixed(2), angle: +p.angle.toFixed(2) };
+      }),
+    };
+  } else {
+    payload = { model: model.id, params: model.state.params };
+    if (model.needsGrid) payload.grid = model.state.grid;
+  }
   const url = `${location.origin}${location.pathname}${HASH_PREFIX}${encodeShare(payload)}`;
   try {
     await navigator.clipboard.writeText(url);
@@ -514,9 +1072,11 @@ $('btn-share').addEventListener('click', async () => {
 });
 
 // ---------- Запуск ----------
+layoutLoad();
 syncFieldSize();
 editor.refresh();
 switchModel(activeId);
+applyPendingLayout(); // раскладка из ссылки #m= важнее сохранённой
 
 // Отладочный интерфейс для автоматических проверок. На работу страницы не влияет.
 window.__mb = {
@@ -527,6 +1087,10 @@ window.__mb = {
   viewer,
   renderNow,
   get lastGood() { return lastGood; },
+  get layout() { return layout; },
+  layoutEditor,
+  layoutFit,
+  get editing() { return { id: activeId, railwayMode }; },
   defs: () => {
     const model = activeModel();
     if (!model) return [];

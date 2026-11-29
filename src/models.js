@@ -10,6 +10,7 @@ import { PRESETS } from './js/presets.js';
 import { cloneGrid, countCells, countIslands, shapeCode, shapeLabel } from './js/grid.js';
 import { formatNumber, plaGrams, fitsPrinter } from './js/stl-utils.js';
 import { parseRailwayScript, railwayDefs, railwayCode, railwayStatusLabel, validateRailwayParams } from './js/railway-params.js';
+import { parseSlotLetters } from './js/layout-geometry.js';
 
 // ---------------------------------------------------------------------------
 // Сеточные модели: фигура — маска ячеек (сетка), параметры — скаляры скрипта.
@@ -191,6 +192,7 @@ export function createRailwayModel(scriptSource) {
     defaults: parsed.defaults,
     source: scriptSource,
     color: parsed.color,
+    slotLetters: parseSlotLetters(scriptSource),
     parsed,
 
     initialState() {

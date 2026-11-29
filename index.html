@@ -66,6 +66,10 @@
 
       <!-- ЖЕЛЕЗНАЯ ДОРОГА: тип детали (скрипт загружается пользователем вручную) -->
       <div id="railway-controls" hidden>
+        <div class="mode-toggle" id="railway-mode-toggle">
+          <button type="button" class="tab tab--active" id="railway-mode-piece">Одна деталь</button>
+          <button type="button" class="tab" id="railway-mode-layout">Схема дороги</button>
+        </div>
         <div class="upload" id="railway-upload">
           <p class="upload__title">Скрипт BRIO-конфигуратора не загружен</p>
           <p class="upload__hint">Скрипт с 58 формами деталей распространяется отдельно и не входит
@@ -86,6 +90,25 @@
             <button type="button" class="button button--ghost" id="btn-change-script" title="Загрузить другой файл скрипта">Сменить скрипт…</button>
           </div>
         </div>
+        <div id="railway-layout" hidden>
+          <div class="railway-head">
+            <label class="railway-head__label" for="layout-add-type">Добавить деталь</label>
+            <select id="layout-add-type"></select>
+          </div>
+          <button type="button" class="button" id="btn-layout-add">Добавить на схему</button>
+          <div class="layout-ends" id="layout-ends"></div>
+          <div class="railway-actions">
+            <button type="button" class="button button--ghost" id="btn-layout-delete" disabled title="Удалить выбранную деталь">Удалить</button>
+            <button type="button" class="button button--ghost" id="btn-layout-rotate-left" disabled title="Повернуть выбранную деталь на 15° против часовой">⟲ 15°</button>
+            <button type="button" class="button button--ghost" id="btn-layout-rotate-right" disabled title="Повернуть выбранную деталь на 15° по часовой">⟳ 15°</button>
+            <button type="button" class="button button--ghost" id="btn-layout-undo" title="Отменить последнее действие">Отменить</button>
+            <button type="button" class="button button--ghost" id="btn-layout-clear" title="Убрать все детали">Очистить</button>
+            <button type="button" class="button button--ghost" id="btn-change-script-2" title="Загрузить другой файл скрипта">Сменить скрипт…</button>
+          </div>
+          <p class="hint">Перетаскивайте детали мышью — при приближении торцов они сцепляются
+          (пол разъёма подстроится сам). Колесо — зум, перетаскивание фона — панорама.
+          Клик по детали выбирает её: параметры появятся справа.</p>
+        </div>
       </div>
     </aside>
 
@@ -101,16 +124,27 @@
         </div>
         <div class="view__spinner" id="spinner" hidden><span class="spinner" aria-hidden="true"></span>Строю модель…</div>
       </div>
+      <!-- Холст схемы дороги (режим «Схема») -->
+      <div class="view layout-view" id="layout-view" hidden>
+        <div class="view__toolbar">
+          <button type="button" class="button button--small" id="btn-layout-fit" title="Показать всю схему">Вписать</button>
+          <button type="button" class="button button--small" id="btn-layout-parts" title="Скачать текстовый список деталей: тип и количество">Список деталей</button>
+          <button type="button" class="button button--primary" id="btn-layout-stl" title="Построить все детали и скачать одним STL">Скачать STL дороги</button>
+        </div>
+        <div class="layout-progress" id="layout-progress" hidden>Строю детали…</div>
+        <svg id="layout-canvas"></svg>
+      </div>
       <div class="status">
         <div class="banner banner--error" id="error" role="alert" hidden></div>
         <div class="banner banner--warn" id="warning" hidden></div>
         <div class="status__line" id="status-line">Загрузка движка OpenSCAD…</div>
-        <div class="status__actions">
+        <div class="status__actions" id="export-actions">
           <button type="button" class="button button--primary" id="btn-export-stl" disabled><span class="step">3</span>Скачать STL</button>
           <button type="button" class="button" id="btn-export-scad" title="Готовый скрипт с вашими значениями — для настольного OpenSCAD">Скачать SCAD</button>
         </div>
       </div>
-      <p class="hint">Скачанный STL откройте в слайсере. Перед большой партией распечатайте тестовую деталь и проверьте посадку.</p>
+      <p class="hint" id="hint-piece">Скачанный STL откройте в слайсере. Перед большой партией распечатайте тестовую деталь и проверьте посадку.</p>
+      <p class="hint" id="hint-layout" hidden>В слайсере разбейте STL на части (функция «разделить») и разложите по столам — детали сцепляются при сборке.</p>
     </section>
 
     <!-- ПРАВАЯ КОЛОНКА: параметры -->

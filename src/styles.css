@@ -236,3 +236,14 @@ input[type="number"] {
 }
 .param__bool { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
 .param__bool input { width: 16px; height: 16px; accent-color: var(--accent); }
+
+/* ---------- Режимы вкладки ж/д и редактор схемы ---------- */
+.mode-toggle { display: flex; gap: 4px; margin-bottom: 10px; }
+#railway-mode-toggle .tab { font-size: 13px; padding: 5px 10px; }
+.layout-ends { margin-top: 10px; font-size: 13px; line-height: 1.5; }
+.layout-ends__item { display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; }
+.layout-ends__gap { color: var(--muted); }
+.layout-view { display: flex; flex-direction: column; }
+#layout-canvas { flex: 1; min-height: 0; width: 100%; border-radius: 8px; touch-action: none; cursor: grab; background: #f4f6f9; }
+.layout-progress { padding: 6px 10px; font-size: 13px; color: var(--accent-dark); background: var(--accent-soft); border-radius: 8px; margin: 6px 10px; }
+.panel--view.layout-active .view, .panel--view.layout-active .hint#hint-piece { display: none; }

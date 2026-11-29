@@ -4,55 +4,47 @@
 // данные читаются из самого скрипта в браузере пользователя.
 //
 // Две стадии:
-//   parseLayoutDump(source, log)     — журнал движка с echo(...) → структура командных наборов
-//   buildConnectorFrames(dump, type, params, slotLetters) — кадры разъёмов конкретной детали
+//   parseLayoutDump(log)             — журнал движка с echo(...) → структура командных наборов
+//   buildConnectorFrames(dump, slotLetters, type, params) — кадры разъёмов конкретной детали
 // Плюс вспомогательное: letter-карта (буквы разъёмов A–H по слотам conA/conB) из текста
 // скрипта, пути команд для рисования на холсте, склейка STL.
 
 // ---------- Парсер дампа ----------
 
-// Добавляет к тексту скрипта echo всего набора данных (в памяти, файл не меняется).
+// Добавляет к тексту скрипта построчный дамп (в памяти, файл не меняется).
+// Гигантский echo всего набора зависает в браузерном воркере — поэтому
+// по одному маленькому echo на строку данных: ширину+радиусы и каждую форму отдельно.
 export function scriptWithLayoutDump(source) {
-  return `${source}\necho("MBLAYOUT=", ["width", TRACK_WIDTH, "radii", CURVE_RADII, "sets", TRACK_COMMAND_SETS]);\n`;
+  return `${source}\necho("MBW=", [TRACK_WIDTH, CURVE_RADII]);\n` +
+    'for (i = [0:len(TRACK_COMMAND_SETS) - 1]) echo("MBD=", TRACK_COMMAND_SETS[i]);\n';
 }
 
-// Ищет в журнале маркер MBLAYOUT= и разбирает сбалансированный список в JSON.
+// Разбирает журнал: строки «MBW=…» (ширина + радиусы) и «MBD=…» (по одной форме).
+// Движок печатает echo двух аргументов как `ECHO: "MBW=", [40, …]` — маркер в кавычках.
 export function parseLayoutDump(log) {
-  const text = String(log || '');
-  const marker = text.indexOf('MBLAYOUT=');
-  if (marker < 0) throw new Error('В выводе движка не найден дамп раскладки (MBLAYOUT)');
-  const start = text.indexOf('[', marker);
-  if (start < 0) throw new Error('Дамп раскладки пуст');
-  let depth = 0, inString = false, end = -1;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i];
-    if (inString) {
-      if (ch === '\\') i++;
-      else if (ch === '"') inString = false;
-    } else if (ch === '"') inString = true;
-    else if (ch === '[') depth++;
-    else if (ch === ']') { depth--; if (depth === 0) { end = i + 1; break; } }
-  }
-  if (end < 0) throw new Error('Дамп раскладки обрезан');
-  const body = text.slice(start, end).replace(/undef/g, 'null');
-  console.error('[debug] body=' + body.slice(0, 120) + ' len=' + body.length);
-  let parsed;
-  try {
-    parsed = JSON.parse(body);
-  } catch (error) {
-    throw new Error('Не удалось разобрать дамп раскладки: ' + error.message);
-  }
-  // структура: ["width", W, "radii", [[имя, R]...], "sets", [[тип, [команды...]...]...]]
   const dump = { width: 40, radii: {}, sets: {} };
-  for (let i = 0; i + 1 < parsed.length; i += 2) {
-    if (parsed[i] === 'width') dump.width = parsed[i + 1];
-    if (parsed[i] === 'radii') for (const [name, radius] of parsed[i + 1]) dump.radii[name] = radius;
-    if (parsed[i] === 'sets') for (const [name, commands] of parsed[i + 1]) dump.sets[name] = commands;
+  let sawWidth = false;
+  let sawPiece = false;
+  for (const line of String(log || '').split('\n')) {
+    const wIdx = line.indexOf('MBW=');
+    if (wIdx >= 0 && !sawWidth) {
+      const body = line.slice(wIdx + 4).replace(/^\s*"?\s*,?\s*/, '').replace(/undef/g, 'null');
+      const parsed = JSON.parse(body); // [ширина, [[имя, R]...]]
+      dump.width = parsed[0];
+      for (const [name, radius] of parsed[1]) dump.radii[name] = radius;
+      sawWidth = true;
+    }
+    const dIdx = line.indexOf('MBD=');
+    if (dIdx >= 0) {
+      const body = line.slice(dIdx + 4).replace(/^\s*"?\s*,?\s*/, '').replace(/undef/g, 'null');
+      const parsed = JSON.parse(body); // [имя, [команды...]] — по одной форме на строку
+      const [name, commands] = parsed;
+      dump.sets[name] = commands;
+      sawPiece = true;
+    }
   }
-  if (!Object.keys(dump.sets).length) {
-
-    throw new Error('Дамп раскладки не содержит форм деталей');
-  }
+  if (!sawWidth) throw new Error('В выводе движка не найдены ширина и радиусы (MBW)');
+  if (!sawPiece) throw new Error('В выводе движка не найдены формы деталей (MBD)');
   return dump;
 }
 
@@ -100,7 +92,10 @@ export function parseSlotLetters(source) {
 
 // ---------- Оценщик кадров ----------
 
-// Кадр: {x, y, a} — точка и угол касательной (градусы, 0 = +X).
+// Кадр: {x, y, a} — точка и угол касательной в координатах СКРИПТА:
+// угол 0 = +Y, положительный поворот против часовой стрелки (point2TransformFromPoint
+// скрипта идёт по (−sin a, +cos a); кривая Left вращается вокруг центра слева).
+// CURVE_RADII хранит ВНУТРЕННИЙ радиус — линия пути (центральная) = R + ширина/2.
 const DEG = Math.PI / 180;
 
 function rotatePoint(p, aDeg) {
@@ -108,24 +103,32 @@ function rotatePoint(p, aDeg) {
   return { x: p.x * Math.cos(a) - p.y * Math.sin(a), y: p.x * Math.sin(a) + p.y * Math.cos(a) };
 }
 
+// Радиус линии пути кривой (по нему стоят разъёмы и рисуется ось).
+function centerRadius(dump, curveType) {
+  return (dump.radii[curveType] || 0) + dump.width / 2;
+}
+
 // Точка и касательная на доле t (0..1) пути команды в его ЛОКАЛЬНЫХ координатах
-// (начало пути в (0,0), касательная 0 = +X). Радиус кривой — из CURVE_RADII дампа.
-function pathPoint(cmd, t, radii) {
+// (начало пути в (0,0), касательная 0 = +Y). Якорь — просто его pos (без длины).
+function pathPoint(cmd, t, dump) {
   const v = cmd.values;
+  if (cmd.kind === 'anchor') {
+    const pos = v.pos || [0, 0, 0];
+    return { x: pos[0], y: pos[1], a: 0 };
+  }
   if (cmd.kind === 'straight') {
     const len = v.length || 0;
-    return { x: len * t, y: 0, a: 0 };
+    return { x: 0, y: len * t, a: 0 };
   }
   // curve
-  const radius = radii[v.curveType] || 0;
+  const radius = centerRadius(dump, v.curveType);
   const angle = v.curveAngle || 0;
   const dir = v.curveDir === 'Right' ? -1 : 1; // Left — против часовой
   const phi = angle * t;
   const aRad = phi * DEG;
-  const px = radius * Math.sin(aRad);
-  const py = radius * (1 - Math.cos(aRad)) * (dir === 1 ? 1 : -1);
-  const tangent = 0 + dir * phi;
-  return { x: px, y: py, a: tangent };
+  const px = dir === 1 ? -radius * (1 - Math.cos(aRad)) : radius * (1 - Math.cos(aRad));
+  const py = radius * Math.sin(aRad);
+  return { x: px, y: py, a: dir * phi };
 }
 
 // Команда из дампа: ["id", ["тип", [[ключ, значение]...]]] — внешнее имя используется
@@ -141,8 +144,8 @@ function parseCommand(entry) {
 }
 
 // Вычислить кадр начала команды с учётом цепочки родителей.
-// frames: id команды → { start: кадр } (заполняется по мере обхода).
-function resolveCommand(cmd, commandMap, frames, radii, depth = 0) {
+// frames: id команды → кадр (заполняется по мере обхода).
+function resolveCommand(cmd, commandMap, frames, dump, depth = 0) {
   if (frames.has(cmd.id)) return frames.get(cmd.id);
   const v = cmd.values;
   let frame = { x: 0, y: 0, a: 0 };
@@ -150,17 +153,17 @@ function resolveCommand(cmd, commandMap, frames, radii, depth = 0) {
     const parentId = v.parent.parentId;
     const parentCommand = commandMap.get(parentId);
     if (parentCommand) {
-      const parentStart = resolveCommand(parentCommand, commandMap, frames, radii, depth + 1);
+      const parentStart = resolveCommand(parentCommand, commandMap, frames, dump, depth + 1);
       const src = v.parent.jointSrc || 0;
       const rot = v.parent.jointRot || 0;
       const dest = v.parent.jointDest || 0;
       // точка и касательная родителя в мировых координатах
-      const parentPt = pathPoint(parentCommand, src, radii);
+      const parentPt = pathPoint(parentCommand, src, dump);
       const rotated = rotatePoint({ x: parentPt.x, y: parentPt.y }, parentStart.a);
       const worldPt = { x: parentStart.x + rotated.x, y: parentStart.y + rotated.y };
       const worldTangent = parentStart.a + parentPt.a;
       // кадр потомка: его точка dest совмещается с worldPt, касательная = worldTangent + rot
-      const localPt = pathPoint(cmd, dest, radii);
+      const localPt = pathPoint(cmd, dest, dump);
       const rotatedLocal = rotatePoint({ x: localPt.x, y: localPt.y }, worldTangent + rot);
       frame = { x: worldPt.x - rotatedLocal.x, y: worldPt.y - rotatedLocal.y, a: worldTangent + rot - localPt.a };
     }
@@ -171,8 +174,8 @@ function resolveCommand(cmd, commandMap, frames, radii, depth = 0) {
 
 // Полный кадр разъёма: точка торца и направление НАРУЖУ.
 // slot 'A' — начало пути команды (наружу = −касательная), 'B' — конец (наружу = +касательная).
-function connectorFrame(cmd, startFrame, slot, t, radii) {
-  const local = pathPoint(cmd, t, radii);
+function connectorFrame(cmd, startFrame, slot, t, dump) {
+  const local = pathPoint(cmd, t, dump);
   const rotated = rotatePoint({ x: local.x, y: local.y }, startFrame.a);
   const world = { x: startFrame.x + rotated.x, y: startFrame.y + rotated.y };
   const outward = startFrame.a + local.a + (slot === 'A' ? 180 : 0);
@@ -190,12 +193,12 @@ export function buildConnectorFrames(dump, slotLetters, type, params) {
   for (const entry of commands) {
     const cmd = parseCommand(entry);
     if (cmd.kind !== 'straight' && cmd.kind !== 'curve') continue;
-    const start = resolveCommand(cmd, commandMap, frames, dump.radii);
+    const start = resolveCommand(cmd, commandMap, frames, dump);
     for (const slot of ['A', 'B']) {
       const gender = cmd.values['connector' + slot];
       if (gender !== 'Male' && gender !== 'Female') continue;
       const t = slot === 'A' ? 0 : 1;
-      const frame = connectorFrame(cmd, start, slot, t, dump.radii);
+      const frame = connectorFrame(cmd, start, slot, t, dump);
       const slotKey = 'con' + slot;
       const letter = letters[cmd.id] && letters[cmd.id][slotKey] ? letters[cmd.id][slotKey] : null;
       // значение параметра разъёма (если буква известна — параметр ТИП_Connector_буква)
@@ -223,18 +226,21 @@ export function buildPiecePaths(dump, type, params) {
   for (const entry of commands) {
     const cmd = parseCommand(entry);
     if (cmd.kind !== 'straight' && cmd.kind !== 'curve') continue;
-    const start = resolveCommand(cmd, commandMap, frames, dump.radii);
+    const start = resolveCommand(cmd, commandMap, frames, dump);
     const v = cmd.values;
     if (cmd.kind === 'straight') {
-      paths.push({ kind: 'straight', x1: start.x, y1: start.y, x2: start.x + (v.length || 0) * Math.cos(start.a * DEG), y2: start.y + (v.length || 0) * Math.sin(start.a * DEG) });
+      // направление движения (−sin a, +cos a)
+      const len = v.length || 0;
+      const aRad = start.a * DEG;
+      paths.push({ kind: 'straight', x1: start.x, y1: start.y, x2: start.x - len * Math.sin(aRad), y2: start.y + len * Math.cos(aRad) });
     } else {
-      const radius = dump.radii[v.curveType] || 0;
+      const radius = centerRadius(dump, v.curveType);
       const angle = v.curveAngle || 0;
       const dir = v.curveDir === 'Right' ? -1 : 1;
       // центр дуги: слева от касательной при Left, справа при Right
       const aRad = start.a * DEG;
-      const cx = start.x - radius * Math.sin(aRad) * dir;
-      const cy = start.y + radius * Math.cos(aRad) * dir;
+      const cx = start.x - dir * radius * Math.cos(aRad);
+      const cy = start.y - dir * radius * Math.sin(aRad);
       paths.push({ kind: 'arc', cx, cy, r: radius, a1: start.a, a2: start.a + dir * angle });
     }
   }
@@ -243,7 +249,8 @@ export function buildPiecePaths(dump, type, params) {
 
 // ---------- Склейка STL ----------
 // Складывает бинарные STL в один: новый заголовок + суммарное число треугольников + тела.
-export function mergeStl(buffers) {
+// Каждому телу можно задать раскладку: { x, y, angle } — поворот вокруг Z и сдвиг в плоскости.
+export function mergeStl(buffers, placements = null) {
   let total = 0;
   for (const buf of buffers) {
     const view = new DataView(buf);
@@ -256,11 +263,32 @@ export function mergeStl(buffers) {
   for (let i = 0; i < header.length && i < 80; i++) outView.setUint8(i, header.charCodeAt(i));
   outView.setUint32(80, total, true);
   let offset = 84;
-  for (const buf of buffers) {
-    const view = new DataView(buf);
-    const count = view.getUint32(80, true);
-    const src = new Uint8Array(buf, 84, count * 50);
-    new Uint8Array(out, offset, count * 50).set(src);
+  for (let b = 0; b < buffers.length; b++) {
+    const srcView = new DataView(buffers[b]);
+    const place = placements ? placements[b] : null;
+    const cosA = place ? Math.cos(place.angle * DEG) : 1;
+    const sinA = place ? Math.sin(place.angle * DEG) : 0;
+    const count = srcView.getUint32(80, true);
+    for (let i = 0; i < count; i++) {
+      const dst = offset + i * 50;
+      const src = 84 + i * 50;
+      // копируем запись целиком (включая нормали и байты атрибутов)
+      for (let k = 0; k < 50; k++) outView.setUint8(dst + k, srcView.getUint8(src + k));
+      if (!place) continue;
+      // нормаль — поворот в плоскости XY
+      const nx = srcView.getFloat32(src, true);
+      const ny = srcView.getFloat32(src + 4, true);
+      outView.setFloat32(dst, nx * cosA - ny * sinA, true);
+      outView.setFloat32(dst + 4, nx * sinA + ny * cosA, true);
+      // вершины — поворот + сдвиг
+      for (let v = 0; v < 3; v++) {
+        const vo = src + 12 + v * 12;
+        const vx = srcView.getFloat32(vo, true);
+        const vy = srcView.getFloat32(vo + 4, true);
+        outView.setFloat32(dst + 12 + v * 12, place.x + vx * cosA - vy * sinA, true);
+        outView.setFloat32(dst + 16 + v * 12, place.y + vx * sinA + vy * cosA, true);
+      }
+    }
     offset += count * 50;
   }
   return out;
