@@ -903,24 +903,31 @@ function addPieceToLayout(type) {
   layoutChanged();
   refreshPieceGeometry(piece);
 }
-$('btn-layout-delete').addEventListener('click', () => {
-  if (layout.selectedId === null) return;
+// Удаление выбранной детали — общая функция для кнопки и клавиши Delete/Backspace.
+function deleteSelectedPiece() {
+  if (layout.selectedId === null) return false;
   layoutSnapshot();
   layout.pieces = layout.pieces.filter(p => p.id !== layout.selectedId);
   layout.selectedId = null;
   buildLayoutPanel();
   layoutEditor.render();
   layoutChanged();
-});
-$('btn-layout-undo').addEventListener('click', () => {
-  if (!layout.undoStack.length) return;
+  return true;
+}
+
+function undoLayout() {
+  if (!layout.undoStack.length) return false;
   layout.pieces = JSON.parse(layout.undoStack.pop());
   layout.selectedId = null;
   buildLayoutPanel();
   layoutEditor.render();
   layoutChanged();
   for (const piece of layout.pieces) refreshPieceGeometry(piece);
-});
+  return true;
+}
+
+$('btn-layout-delete').addEventListener('click', () => deleteSelectedPiece());
+$('btn-layout-undo').addEventListener('click', () => undoLayout());
 $('btn-layout-clear').addEventListener('click', () => {
   if (!layout.pieces.length) return;
   layoutSnapshot();
@@ -929,6 +936,28 @@ $('btn-layout-clear').addEventListener('click', () => {
   buildLayoutPanel();
   layoutEditor.render();
   layoutChanged();
+});
+// Горячие клавиши схемы: Delete/Backspace — удалить выбранную, Ctrl+Z — отменить,
+// Esc — снять выбор. В полях ввода (длина, радиусы) клавиши не перехватываем.
+window.addEventListener('keydown', event => {
+  if (activeId !== 'railway' || railwayMode !== 'layout') return;
+  const target = event.target;
+  if (target && target.closest && target.closest('input, select, textarea, [contenteditable="true"]')) return;
+  if (event.ctrlKey || event.metaKey) {
+    if (!event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z') {
+      if (undoLayout()) event.preventDefault();
+    }
+    return;
+  }
+  if (event.altKey) return;
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (deleteSelectedPiece()) event.preventDefault();
+  } else if (event.key === 'Escape' && layout.selectedId !== null) {
+    layout.selectedId = null;
+    buildLayoutPanel();
+    layoutEditor.render();
+    event.preventDefault();
+  }
 });
 // Поворот выбранной детали на 15°: нужен для свободных (непристыкованных) деталей.
 function rotateSelected(step) {
