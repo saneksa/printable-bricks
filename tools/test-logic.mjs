@@ -33,7 +33,8 @@ check('defaults: cells_x=2 cells_y=1 use_cell_map=false', defaults.cells_x === 2
 check('defaults: cell_map — L-образная маска из скрипта', eq(defaults.cell_map, [[1, 0], [1, 0], [1, 1]]));
 check('defaults: тип детали block и новые размеры читаются из скрипта',
   defaults.part === 'block' && defaults.chassis_thickness === 7.9 && defaults.wheel_diameter === 22.3
-  && defaults.brio_width === 40 && defaults.adapter_height === 26);
+  && defaults.brio_width === 40 && defaults.adapter_height === 26
+  && defaults.adapter_rib_depth === 4.5 && defaults.adapter_rib_depth > defaults.rib_depth);
 check('scad-select: part — четыре детали с подписями из аннотации',
   eq(sp.parseScadSelect(src, 'part'), [
     { value: 'block', label: 'Обычный блок' },
@@ -216,9 +217,10 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
       && keysFor('wheel_base').includes('chassis_thickness') && !keysFor('wheel_base').includes('wheel_diameter')
       && keysFor('brio_adapter').includes('brio_width') && !keysFor('brio_adapter').includes('axle_length')
       && keysFor('block').includes('body_height') && !keysFor('block').includes('brio_width'));
-    check('блоки: часть параметров скрыта и у сеточных деталей (рёбра только у блока/переходника)',
-      keysFor('wheel_base').includes('stud_diameter') && !keysFor('wheel_base').includes('rib_depth')
-      && keysFor('brio_adapter').includes('rib_depth'));
+    check('блоки: у переходника BRIO свои рёбра, параметры шипов ему не показываются',
+      keysFor('brio_adapter').includes('adapter_rib_depth') && !keysFor('brio_adapter').includes('rib_depth')
+      && !keysFor('brio_adapter').includes('stud_diameter') && !keysFor('brio_adapter').includes('body_height')
+      && keysFor('wheel_base').includes('stud_diameter') && !keysFor('wheel_base').includes('rib_depth'));
 
     const blockState = { grid: grid.trimGrid(PRESETS.find(p => p.id === 'cross').grid()), params: { ...blocks.defaults } };
     const blockDefs = blocks.defs(blockState, blockState.grid);
@@ -280,7 +282,7 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
       ['колесо', wheelState, null, [22.3, 22.3, 12.56], 3832],
       ['переходник BRIO 2×2',
         { grid: grid.createGrid(2, 2, 1), params: { ...blocks.defaults, part: 'brio_adapter' } },
-        grid.createGrid(2, 2, 1), [63, 63, 37.98], 38043],
+        grid.createGrid(2, 2, 1), [63, 63, 37.98], 38715],
     ];
     for (const [name, st, g, size, volume] of cases) {
       const res = await run(src, blocks.defs(st, g));

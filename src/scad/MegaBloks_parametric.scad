@@ -59,6 +59,8 @@ wheel_recess_depth = 2.03;
 /* [Неподвижный переходник BRIO] */
 adapter_height = 26.0; // Высота корпуса с гнёздами Mega Bloks, без рельса
 adapter_roof = 3.0;
+// Глубина внутренних рёбер снизу переходника, мм. Больше — туже держат блоки Mega Bloks.
+adapter_rib_depth = 4.5;
 brio_width = 40.0;
 brio_length = 22.0; // Длина короткой рельсовой площадки без выступа
 brio_height = 12.0;
@@ -118,6 +120,7 @@ assert(part != "wheel_base" || ((cells_x*pitch-2*axle_end_inset)/max(1,ceil((cel
 assert(part != "wheel" || (wheel_thickness > wheel_recess_depth && wheel_recess_depth > 0 && wheel_bore_diameter > 0 && wheel_recess_diameter > wheel_bore_diameter && wheel_recess_diameter < wheel_diameter), "Проверьте диаметр, толщину и углубление колеса");
 assert((part != "wheel" && part != "wheel_base") || (axle_diameter < wheel_bore_diameter && wheel_bore_diameter < axle_head_diameter && axle_length > wheel_thickness), "Для вращения и защёлки: диаметр оси < отверстия < головки, длина оси > толщины колеса");
 assert(part != "brio_adapter" || (!use_cell_map && cells_x >= 2 && cells_y >= 2), "Для переходника выберите прямоугольник не меньше 2×2 без маски");
+assert(part != "brio_adapter" || (adapter_rib_depth > 0 && adapter_rib_depth < pitch/2-wall-rib_offset-rib_width/2), "Проверьте глубину рёбер переходника: они не должны выходить за отступ рёбер");
 assert(part != "brio_adapter" || (adapter_roof > 0 && adapter_height-adapter_roof > rib_leadin_height && brio_height > brio_groove_depth && brio_groove_depth > 0 && brio_groove_bottom > 0 && brio_groove_top >= brio_groove_bottom && brio_groove_spacing > brio_groove_top && brio_groove_spacing+brio_groove_top < brio_width && brio_female_radius > 0 && brio_female_neck > 0 && brio_female_offset >= brio_female_radius && brio_length >= brio_female_offset+brio_female_radius && brio_clearance >= 0 && brio_male_radius > brio_clearance && brio_male_neck > 2*brio_clearance && brio_male_offset > brio_male_radius), "Проверьте размеры переходника, рельса и соединителей BRIO");
 assert(part != "brio_adapter" || (cells_y*pitch >= brio_width && cells_x*pitch >= brio_length+2*(brio_male_offset+brio_male_radius)), "Рельс или выступ BRIO выходят за корпус: увеличьте размер переходника");
 
@@ -148,20 +151,21 @@ module block_footprint_2d() {
 
 // Ребро идёт от внутренней стенки внутрь; внизу имеет плавный заход 4 мм.
 // Геометрия приведена для правой стенки; затем поворачивается на 90 градусов.
-module rib_on_right(y, h=body_height, roof_thickness=roof) {
+// depth — насколько ребро выступает от стенки; у переходника BRIO он свой (adapter_rib_depth).
+module rib_on_right(y, h=body_height, roof_thickness=roof, depth=effective_rib_depth) {
     inner_edge = pitch/2 - wall;
     z_top = h - roof_thickness + eps;
     hull() {
         translate([inner_edge-eps, y-rib_width/2, 0])
             cube([2*eps, rib_width, eps]);
-        translate([inner_edge-effective_rib_depth, y-rib_width/2, rib_leadin_height])
-            cube([effective_rib_depth+eps, rib_width, eps]);
+        translate([inner_edge-depth, y-rib_width/2, rib_leadin_height])
+            cube([depth+eps, rib_width, eps]);
     }
-    translate([inner_edge-effective_rib_depth, y-rib_width/2, rib_leadin_height])
-        cube([effective_rib_depth+eps, rib_width, z_top-rib_leadin_height]);
+    translate([inner_edge-depth, y-rib_width/2, rib_leadin_height])
+        cube([depth+eps, rib_width, z_top-rib_leadin_height]);
 }
 
-module cell_shell(h=body_height, roof_thickness=roof) {
+module cell_shell(h=body_height, roof_thickness=roof, rib_depth_value=effective_rib_depth) {
     union() {
         difference() {
             linear_extrude(height=h) square([pitch,pitch], center=true);
@@ -169,7 +173,7 @@ module cell_shell(h=body_height, roof_thickness=roof) {
                 cube([pitch-2*wall, pitch-2*wall, h-roof_thickness+eps]);
         }
         for (angle = [0:90:270], side = [-1,1])
-            rotate([0,0,angle]) rib_on_right(side*rib_offset,h,roof_thickness);
+            rotate([0,0,angle]) rib_on_right(side*rib_offset,h,roof_thickness,rib_depth_value);
     }
 }
 
@@ -290,7 +294,7 @@ module adapter() {
     union() {
         intersection() {
             union() for (c=cells)
-                translate([c[0]*pitch,c[1]*pitch,0]) cell_shell(adapter_height,adapter_roof);
+                translate([c[0]*pitch,c[1]*pitch,0]) cell_shell(adapter_height,adapter_roof,adapter_rib_depth);
             linear_extrude(height=adapter_height+eps) block_footprint_2d();
         }
         translate([(cells_x-1)*pitch/2,(cells_y-1)*pitch/2,adapter_height-eps]) brio_top();
