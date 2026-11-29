@@ -1,27 +1,33 @@
 // Дескрипторы моделей конструктора. Каждая модель предоставляет единый набор методов,
 // через который main.js управляет состоянием, построением и строкой статуса, —
 // благодаря этому добавление новой модели не требует правок общей логики.
-import { PARAM_SCHEMA, buildDefs, parseScadDefaults } from './js/scad-params.js';
+// Сеточные модели (Блоки, Lego) строятся одним фабричным createGridModel.
+import {
+  PARAM_SCHEMA, GROUP_ORDER, GROUP_LABELS,
+  parseScadDefaults, parseScadDefaultsFor, buildDefs, buildGridDefs, compatWarnings,
+} from './js/scad-params.js';
 import { PRESETS } from './js/presets.js';
-import { cloneGrid, trimGrid, countCells, countIslands, shapeCode, shapeLabel } from './js/grid.js';
+import { cloneGrid, countCells, countIslands, shapeCode, shapeLabel } from './js/grid.js';
 import { formatNumber, plaGrams, fitsPrinter } from './js/stl-utils.js';
 import { parseRailwayScript, railwayDefs, railwayCode, railwayStatusLabel, validateRailwayParams } from './js/railway-params.js';
 
 // ---------------------------------------------------------------------------
-// «Блоки»: фигура — маска ячеек (сетка), параметры — скаляры скрипта
+// Сеточные модели: фигура — маска ячеек (сетка), параметры — скаляры скрипта.
 // ---------------------------------------------------------------------------
 
-export function createBlocksModel(source) {
-  const defaults = parseScadDefaults(source);
+function makeGridModel(config) {
+  const defaults = config.defaults;
   return {
-    id: 'blocks',
-    tabLabel: 'Блоки',
+    id: config.id,
+    tabLabel: config.tabLabel,
     needsGrid: true,
-    compatWarnings: true,
-    storageKey: 'printable-bricks-v1',
-    schema: PARAM_SCHEMA,
+    storageKey: config.storageKey,
+    schema: config.schema,
+    groups: config.groups, // { order: [ключи групп], labels: {ключ: название} } | undefined
     defaults,
-    source,
+    source: config.source,
+    color: config.color,
+    gridPitch: config.gridPitch,
 
     initialState() {
       return { grid: cloneGrid(PRESETS[0].grid()), params: { ...defaults } };
@@ -35,7 +41,7 @@ export function createBlocksModel(source) {
         if (raw.grid.length > 20 || cols < 1 || cols > 20) return null;
         if (!raw.grid.every(row => row.length === cols && row.every(v => v === 0 || v === 1 || v === 2))) return null;
         const params = { ...defaults };
-        for (const p of PARAM_SCHEMA) {
+        for (const p of config.schema) {
           const value = raw.params && raw.params[p.key];
           if (typeof value !== 'number' || !Number.isFinite(value)) return null;
           params[p.key] = value;
@@ -47,11 +53,11 @@ export function createBlocksModel(source) {
     },
 
     defs(state, grid) {
-      return buildDefs(state, grid);
+      return buildGridDefs(config.scalarKeys, state.params, grid);
     },
 
     code(state, grid) {
-      return `MegaBloks_${shapeCode(grid)}`;
+      return `${config.filePrefix}${shapeCode(grid)}`;
     },
 
     // Строка статуса: имя фигуры, ячейки, габариты, объём, масса, время построения
@@ -66,13 +72,94 @@ export function createBlocksModel(source) {
       const notes = [];
       if (countIslands(grid) > 1) notes.push(`Фигура распадается на ${countIslands(grid)} отдельных детали — они выйдут одним STL, но это разные предметы.`);
       if (!fitsPrinter(info.size)) notes.push('Деталь не поместится на стол 220×220 мм — проверьте размеры своего принтера.');
+      notes.push(...config.compat(state.params, defaults));
       return notes;
     },
 
-    // Пресеты: меняют сетку (у блоков «форма» = маска ячеек)
+    // Пресеты: меняют сетку (у сеточных моделей «форма» = маска ячеек)
     gridPresets: PRESETS,
     paramPresets: null,
   };
+}
+
+export function createBlocksModel(source) {
+  const defaults = parseScadDefaults(source);
+  return makeGridModel({
+    id: 'blocks',
+    tabLabel: 'Блоки',
+    source,
+    storageKey: 'printable-bricks-v1',
+    schema: PARAM_SCHEMA,
+    groups: { order: GROUP_ORDER, labels: GROUP_LABELS },
+    defaults,
+    scalarKeys: PARAM_SCHEMA.map(p => p.key),
+    filePrefix: 'MegaBloks_',
+    gridPitch: 31.5,
+    color: undefined, // фирменный синий блоков
+    compat: (params, defs) => compatWarnings(params, defs),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// «Lego»: кирпичик LEGO-совместимый — та же сетка, другой скрипт и параметры.
+// ---------------------------------------------------------------------------
+
+// Схема параметров Lego (значения по умолчанию читаются из скрипта).
+// Шаг 8 мм (pitch) намеренно не показывается — это стандарт LEGO, его изменение ломает совместимость.
+const LEGO_PARAM_SCHEMA = [
+  { key: 'stud_diameter_reduction', label: 'Уменьшение диаметра шипа', unit: 'мм', group: 'fit', compat: true,
+    min: 0, max: 0.6, step: 0.05,
+    help: 'Уменьшение полного диаметра шипа; больше — свободнее посадка. Начинайте с 0,1 мм.' },
+  { key: 'body_height', label: 'Высота корпуса', unit: 'мм', group: 'size',
+    min: 4, max: 24, step: 0.1,
+    help: 'Высота стенок кирпичика без шипов.' },
+  { key: 'wall', label: 'Толщина стенки', unit: 'мм', group: 'size', compat: true,
+    min: 0.8, max: 3, step: 0.1,
+    help: 'Влияет на прочность и на посадку нижних креплений у однорядных участков.' },
+  { key: 'roof', label: 'Толщина крыши', unit: 'мм', group: 'size', compat: true,
+    min: 0.8, max: 3, step: 0.1,
+    help: 'Потолок внутренней полости; при печати требует мостов.' },
+  { key: 'body_clearance', label: 'Зазор корпуса', unit: 'мм', group: 'size', compat: true,
+    min: 0, max: 1, step: 0.05,
+    help: 'Уменьшает полную ширину и длину корпуса, не меняя шаг шипов.' },
+  { key: 'tube_outer_diameter', label: 'Наружный ⌀ трубки', unit: 'мм', group: 'mount', compat: true,
+    min: 4, max: 8, step: 0.01,
+    help: 'Полая трубка в промежутке между четырьмя шипами.' },
+  { key: 'tube_inner_diameter', label: 'Внутренний ⌀ трубки', unit: 'мм', group: 'mount', compat: true,
+    min: 2, max: 6.5, step: 0.01,
+    help: 'Отверстие трубки под шип перевёрнутой детали.' },
+  { key: 'rod_diameter', label: '⌀ стержня', unit: 'мм', group: 'mount', compat: true,
+    min: 1, max: 5, step: 0.01,
+    help: 'Сплошной стержень в коридоре шириной в одну ячейку.' },
+  { key: 'facets', label: 'Сегментов на окружность', group: 'quality',
+    min: 24, max: 192, step: 12,
+    help: 'Больше сегментов — глаже шипы и трубки, но медленнее построение.' },
+];
+
+const LEGO_GROUPS = {
+  order: ['fit', 'size', 'mount', 'quality'],
+  labels: { fit: 'Посадка', size: 'Размеры', mount: 'Нижнее крепление', quality: 'Качество' },
+};
+
+export function createLegoModel(source) {
+  const scalarKeys = LEGO_PARAM_SCHEMA.map(p => p.key);
+  const defaults = parseScadDefaultsFor(source, scalarKeys);
+  return makeGridModel({
+    id: 'lego',
+    tabLabel: 'Lego',
+    source,
+    storageKey: 'printable-bricks-lego-v1',
+    schema: LEGO_PARAM_SCHEMA,
+    groups: LEGO_GROUPS,
+    defaults,
+    scalarKeys,
+    filePrefix: 'Lego_',
+    gridPitch: 8,
+    color: '#f2cd37', // классический жёлтый
+    compat: (params, defs) => LEGO_PARAM_SCHEMA
+      .filter(p => p.compat && params[p.key] !== defs[p.key])
+      .map(p => `Изменён параметр «${p.label}»: посадка может отличаться от заводских деталей LEGO.`),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -99,7 +186,6 @@ export function createRailwayModel(scriptSource) {
     id: 'railway',
     tabLabel: 'Железная дорога',
     needsGrid: false,
-    compatWarnings: false,
     storageKey: 'printable-bricks-railway-v1',
     schema: parsed.schema,
     defaults: parsed.defaults,

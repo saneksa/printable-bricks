@@ -162,6 +162,35 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
   } catch (e) {
     check('ж/д: e2e мини-скрипта через defs парсера (шар d=20)', false, String(e.message));
   }
+  // ---------- Lego: сеточная модель с собственной схемой ----------
+  try {
+    const md = await import(pathToFileURL(path.join(siteDir, 'src', 'models.js')).href);
+    const legoSrc = fs.readFileSync(path.join(siteDir, 'src', 'scad', 'Lego_parametric.scad'), 'utf8');
+    const lego = md.createLegoModel(legoSrc);
+    const legoKeys = ['body_height', 'wall', 'roof', 'body_clearance', 'stud_diameter_reduction',
+                      'tube_outer_diameter', 'tube_inner_diameter', 'rod_diameter', 'facets'];
+    check('Lego: схема без pitch, дефолты из скрипта, 4 группы',
+      legoKeys.every(k => lego.schema.some(p => p.key === k))
+      && !lego.schema.some(p => p.key === 'pitch')
+      && lego.defaults.body_height === 9.6 && lego.defaults.tube_outer_diameter === 6.52
+      && /pitch\s*=\s*8/.test(legoSrc) // шаг 8 мм зафиксирован в самом скрипте
+      && lego.groups.order.length === 4 && lego.code({ grid: [[1, 1], [1, 1]] }, [[1, 1], [1, 1]]) === 'Lego_2x2');
+    const st1 = lego.initialState();
+    const g1 = grid.trimGrid(st1.grid);
+    const l1 = await run(legoSrc, lego.defs(st1, g1));
+    const la1 = l1.rc === 0 ? analyzeStl(l1.bytes) : null;
+    check('Lego e2e 1×1 — 8×8×11,2, объём ≈462,7',
+      l1.rc === 0 && la1 && la1.size.every((s, i) => Math.abs(s - [8, 8, 11.2][i]) < 0.01) && Math.abs(la1.volume - 462.7) < 5,
+      l1.rc === 0 ? `объём ${la1.volume.toFixed(1)}, треугольников ${la1.triangles}` : sp.extractErrorMessage(l1.log, l1.rc));
+    const st2 = { grid: grid.gridFromRows(['##', '##']), params: { ...lego.defaults } };
+    const l2 = await run(legoSrc, lego.defs(st2, grid.trimGrid(st2.grid)));
+    const la2 = l2.rc === 0 ? analyzeStl(l2.bytes) : null;
+    check('Lego e2e 2×2 — 16×16×11,2, объём ≈1399,8',
+      l2.rc === 0 && la2 && la2.size.every((s, i) => Math.abs(s - [16, 16, 11.2][i]) < 0.01) && Math.abs(la2.volume - 1399.8) < 10,
+      l2.rc === 0 ? `объём ${la2.volume.toFixed(1)}, треугольников ${la2.triangles}` : sp.extractErrorMessage(l2.log, l2.rc));
+  } catch (e) {
+    check('Lego: схема и e2e', false, String(e.message));
+  }
 }
 // Фикстура повторяет формат аннотаций загружаемого пользователем скрипта (сам скрипт
 // распространяется отдельно и в репозиторий не входит).

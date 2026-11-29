@@ -1,21 +1,20 @@
 // Панель параметров: строит элементы управления по схеме (блоки — PARAM_SCHEMA с группами,
-// ж/д — плоская схема из railway-params.js) и сообщает приложению о каждом изменении через
-// set(key, value). Значения берутся через get(key).
+// Lego — своя схема с группами, ж/д — плоская схема из railway-params.js) и сообщает
+// приложению о каждом изменении через set(key, value). Значения берутся через get(key).
 // Три вида полей: number (ползунок + число), select (выпадающий список), bool (флажок).
 // Видимость строки на лету определяет isVisible(key): у ж/д показываются только параметры
 // выбранного типа детали.
-import { PARAM_SCHEMA, GROUP_ORDER, GROUP_LABELS } from './scad-params.js';
-
-// createParamsPanel(container, { schema, get, set, isVisible })
-//   schema         → список записей {key, kind?, label, default, options?, min/max/step?, help?, unit?}
-//                    (для блоков — PARAM_SCHEMA, kind подразумевается 'number')
+// createParamsPanel(container, { schema, groupOrder?, groupLabels?, get, set, isVisible })
+//   schema         → список записей {key, kind?, label, default, options?, min/max/step?, help?, unit?, group?}
+//   groupOrder     → порядок групп (если у записей есть поле group)
+//   groupLabels    → { ключ группы: название }; группа «expert» сворачивается в details
 //   get(key)       → текущее значение параметра
 //   set(key, value)→ записать новое значение (вызывается на каждое изменение поля)
 //   isVisible(key) → (необязательно) показывать ли строку; переоценивается в refresh()
 // Возвращает { refresh() } — обновить поля и видимость после внешнего изменения значений.
-export function createParamsPanel(container, { schema, get, set, isVisible }) {
+export function createParamsPanel(container, { schema, groupOrder, groupLabels, get, set, isVisible }) {
   const rows = new Map(); // key → { row, range?, number?, select?, checkbox? }
-  const useGroups = schema === PARAM_SCHEMA;
+  const useGroups = !!(groupOrder && groupLabels && schema.some(p => p.group));
 
   function setVisible(row, key) {
     row.style.display = isVisible && !isVisible(key) ? 'none' : '';
@@ -127,7 +126,7 @@ export function createParamsPanel(container, { schema, get, set, isVisible }) {
 
   container.replaceChildren();
   if (useGroups) {
-    for (const group of GROUP_ORDER) {
+    for (const group of groupOrder) {
       const params = schema.filter(p => p.group === group);
       if (!params.length) continue;
       let parent = container;
@@ -135,13 +134,13 @@ export function createParamsPanel(container, { schema, get, set, isVisible }) {
         parent = document.createElement('details');
         parent.className = 'more';
         const summary = document.createElement('summary');
-        summary.textContent = GROUP_LABELS[group];
+        summary.textContent = groupLabels[group];
         parent.appendChild(summary);
         container.appendChild(parent);
       } else {
         const title = document.createElement('h3');
         title.className = 'param-group';
-        title.textContent = GROUP_LABELS[group];
+        title.textContent = groupLabels[group];
         container.appendChild(title);
       }
       for (const param of params) parent.appendChild(buildRow(param));

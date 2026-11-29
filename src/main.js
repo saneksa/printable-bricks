@@ -15,8 +15,9 @@ import { Viewer } from './js/viewer.js';
 import { createEditor } from './js/editor.js';
 import { createParamsPanel } from './js/params-ui.js';
 import { validateRailwayParams } from './js/railway-params.js';
-import { createBlocksModel, createRailwayModel } from './models.js';
+import { createBlocksModel, createLegoModel, createRailwayModel } from './models.js';
 import blocksSource from './scad/MegaBloks_parametric.scad?raw';
+import legoSource from './scad/Lego_parametric.scad?raw';
 import './styles.css';
 
 const $ = id => document.getElementById(id);
@@ -30,6 +31,8 @@ const MODEL_KEY = 'printable-bricks-model-v1';
 // ---------- Реестр моделей ----------
 const models = { blocks: createBlocksModel(blocksSource) };
 models.blocks.state = loadModelState(models.blocks) || models.blocks.initialState();
+models.lego = createLegoModel(legoSource);
+models.lego.state = loadModelState(models.lego) || models.lego.initialState();
 
 let activeId = 'blocks';
 let railwayScript = null;
@@ -99,7 +102,10 @@ const client = new RenderClient();
 const viewer = new Viewer($('view'));
 const getTool = () => Number(document.querySelector('input[name="tool"]:checked').value);
 const editor = createEditor($('editor'), {
-  getGrid: () => models.blocks.state.grid,
+  getGrid: () => {
+    const model = activeModel();
+    return model && model.needsGrid ? model.state.grid : models.blocks.state.grid;
+  },
   getTool,
   onChange: () => changed(),
 });
@@ -219,6 +225,8 @@ function buildPanel() {
   if (!model) { $('params').replaceChildren(); panel = null; return; }
   panel = createParamsPanel($('params'), {
     schema: model.schema,
+    groupOrder: model.groups && model.groups.order,
+    groupLabels: model.groups && model.groups.labels,
     get: key => model.state.params[key],
     set: (key, value) => {
       model.state.params[key] = value;
@@ -254,7 +262,7 @@ function renderPresets() {
       button.title = preset.title;
       button.__preset = preset;
       button.addEventListener('click', () => {
-        if (activeId !== 'blocks') return;
+        if (activeModel() !== model) return;
         model.state.grid = cloneGrid(preset.grid());
         syncFieldSize();
         editor.refresh();
@@ -338,14 +346,17 @@ function switchModel(id) {
   if (id !== 'railway' && !models[id]) return;
   activeId = id;
   const model = activeModel();
-  $('tab-blocks').classList.toggle('tab--active', id === 'blocks');
-  $('tab-railway').classList.toggle('tab--active', id === 'railway');
-  $('blocks-controls').hidden = id !== 'blocks';
+  for (const tabId of ['blocks', 'lego', 'railway']) {
+    $(`tab-${tabId}`).classList.toggle('tab--active', id === tabId);
+  }
+  // Редактор сетки общий для всех сеточных моделей (Блоки, Lego)
+  $('blocks-controls').hidden = !(model && model.needsGrid);
   $('railway-controls').hidden = id !== 'railway';
   $('railway-upload').hidden = !!models.railway;
   $('railway-setup').hidden = !models.railway;
   viewer.setBodyColor(model && model.color);
-  viewer.setGridVisible(model ? model.needsGrid : false);
+  viewer.setGridVisible(!!(model && model.needsGrid));
+  if (model && model.needsGrid) viewer.setGridPitch(model.gridPitch);
   renderPresets();
   buildPanel();
   if (model) {
@@ -355,26 +366,34 @@ function switchModel(id) {
   changed();
 }
 
-// ---------- Блоки: размер поля и преобразования сетки ----------
+// ---------- Сеточные модели: размер поля и преобразования сетки ----------
+function activeGridModel() {
+  const model = activeModel();
+  return model && model.needsGrid ? model : null;
+}
 function syncFieldSize() {
-  const grid = models.blocks.state.grid;
+  const model = activeGridModel();
+  if (!model) return;
+  const grid = model.state.grid;
   $('grid-width').value = gridWidth(grid);
   $('grid-depth').value = gridHeight(grid);
 }
 function transformGrid(transform) {
-  if (activeId !== 'blocks') return;
-  models.blocks.state.grid = transform(models.blocks.state.grid);
+  const model = activeGridModel();
+  if (!model) return;
+  model.state.grid = transform(model.state.grid);
   syncFieldSize();
   editor.refresh();
   refitPending = true;
   changed();
 }
 function resizeField() {
-  if (activeId !== 'blocks') return;
+  const model = activeGridModel();
+  if (!model) return;
   const clamp = (id, fallback) => Math.min(20, Math.max(1, Math.round(Number($(id).value) || fallback)));
-  const width = clamp('grid-width', gridWidth(models.blocks.state.grid));
-  const depth = clamp('grid-depth', gridHeight(models.blocks.state.grid));
-  models.blocks.state.grid = resizeGrid(models.blocks.state.grid, width, depth);
+  const width = clamp('grid-width', gridWidth(model.state.grid));
+  const depth = clamp('grid-depth', gridHeight(model.state.grid));
+  model.state.grid = resizeGrid(model.state.grid, width, depth);
   transformGrid(grid => grid);
 }
 $('grid-width').addEventListener('change', resizeField);
@@ -395,6 +414,7 @@ $('btn-view-front').addEventListener('click', () => viewer.setView('front'));
 
 // ---------- Вкладки ----------
 $('tab-blocks').addEventListener('click', () => switchModel('blocks'));
+$('tab-lego').addEventListener('click', () => switchModel('lego'));
 $('tab-railway').addEventListener('click', () => switchModel('railway'));
 
 // ---------- Загрузка скрипта ж/д ----------

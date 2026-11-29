@@ -51,18 +51,29 @@ const READABLE_KEYS = new Set([...SCALAR_KEYS, 'use_cell_map', 'cell_map', 'cell
 
 // Читает значения параметров верхнего уровня из текста скрипта (числа, true/false, массивы — синтаксис совпадает с JSON).
 export function parseScadDefaults(source) {
+  return parseScadDefaultsFor(
+    source,
+    [...SCALAR_KEYS, 'use_cell_map', 'cell_map', 'cells_x', 'cells_y', 'pitch'],
+    [...SCALAR_KEYS, 'pitch'],
+  );
+}
+
+// То же для произвольного набора ключей (скрипты других моделей). numericKeys —
+// подмножество keys, чьи значения обязаны быть числами.
+export function parseScadDefaultsFor(source, keys, numericKeys = keys) {
+  const wanted = new Set(keys);
   const defaults = {};
   const re = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]*);/gm;
   let m;
   while ((m = re.exec(source))) {
-    if (!READABLE_KEYS.has(m[1])) continue;
+    if (!wanted.has(m[1])) continue;
     try {
       defaults[m[1]] = JSON.parse(m[2]);
     } catch (e) {
       throw new Error(`Не удалось прочитать значение параметра ${m[1]} из скрипта`);
     }
   }
-  for (const key of [...SCALAR_KEYS, 'pitch']) {
+  for (const key of numericKeys) {
     if (typeof defaults[key] !== 'number') throw new Error(`В скрипте не найден числовой параметр ${key}`);
   }
   return defaults;
@@ -82,9 +93,14 @@ export function formatScadValue(value) {
 // Аргументы -D для OpenSCAD: сайт всегда работает через cell_map (прямоугольник — частный случай маски).
 // grid — уже обрезанная до габаритов фигуры маска (trimGrid), либо null/пустая → исключение.
 export function buildDefs(state, grid) {
+  return buildGridDefs(SCALAR_KEYS, state.params, grid);
+}
+
+// То же для произвольного набора скалярных ключей (скрипты других сеточных моделей).
+export function buildGridDefs(scalarKeys, params, grid) {
   if (!grid || countFilled(grid) === 0) throw new Error('Нарисуйте хотя бы одну ячейку');
   const defs = ['use_cell_map=true', `cell_map=${formatScadValue(grid)}`];
-  for (const key of SCALAR_KEYS) defs.push(`${key}=${formatScadValue(state.params[key])}`);
+  for (const key of scalarKeys) defs.push(`${key}=${formatScadValue(params[key])}`);
   return defs;
 }
 

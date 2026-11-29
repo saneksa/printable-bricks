@@ -41,6 +41,7 @@ export class Viewer {
     this.ground.receiveShadow = true;
     this.scene.add(this.ground);
     this.grid = null;
+    this.gridPitch = PITCH; // шаг сетки «пола»; переключается вместе с моделью
 
     this.material = new THREE.MeshStandardMaterial({ color: 0x2f7de1, metalness: 0.05, roughness: 0.55 });
     this.mesh = null;
@@ -150,7 +151,7 @@ export class Viewer {
 
   // Масштаб «пола», сетки и камеры тени под размер модели (radius — половина наибольшей стороны, мм).
   fitEnvironment(radius) {
-    const extent = PITCH * Math.max(3, Math.ceil(radius / PITCH) * 3); // размер «пола» от края до края
+    const extent = this.gridPitch * Math.max(3, Math.ceil(radius / this.gridPitch) * 3); // размер «пола» от края до края
     this.ground.scale.set(extent, extent, 1);
     this.ground.position.y = -0.03;
     if (this.grid) {
@@ -158,7 +159,7 @@ export class Viewer {
       this.grid.geometry.dispose();
       this.grid.material.dispose();
     }
-    this.grid = new THREE.GridHelper(extent, Math.round(extent / PITCH), 0xaab4c2, 0xd0d6de);
+    this.grid = new THREE.GridHelper(extent, Math.round(extent / this.gridPitch), 0xaab4c2, 0xd0d6de);
     this.grid.material.transparent = true;
     this.grid.material.opacity = 0.8;
     this.grid.position.y = -0.01;
@@ -188,6 +189,17 @@ export class Viewer {
   setGridVisible(visible) {
     this.gridVisible = !!visible;
     if (this.grid) this.grid.visible = this.gridVisible;
+    this.needsRender = true;
+  }
+
+  // Шаг сетки «пола» под модель (у блоков 31,5 мм, у Lego 8 мм); перестраивает сетку.
+  setGridPitch(pitch) {
+    if (!pitch || pitch <= 0 || pitch === this.gridPitch) return;
+    this.gridPitch = pitch;
+    if (this.mesh) {
+      const size = new THREE.Box3().setFromObject(this.mesh).getSize(new THREE.Vector3());
+      this.fitEnvironment(Math.max(size.x, size.y, size.z) / 2);
+    }
     this.needsRender = true;
   }
 
