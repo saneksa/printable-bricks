@@ -375,6 +375,19 @@ if (rparsed && !(rparsed instanceof Error)) {
     defs.includes('Track_Type="ABD"') && defs.includes('ABD_Angle="90"')
     && defs.includes('ABC_Length=54') && defs.includes('Both=true') && defs.includes('Tint="#f7d6a9"')
     && defs.length === rparsed.schema.length);
+  check('ж/д: опции типа выбираются по строке, defs сохраняют тип объявления',
+    (() => {
+      const src = [
+        'Track_Type = "AAA"; //[AAA:Alpha, BBB:Beta]',
+        'Num_Angle = 90; //[45,90]',
+        'Str_Angle = "45"; //[45,90]',
+        'Length = 54; //[18:18:252]',
+        'module helper() { cube(1); }',
+      ].join('\n');
+      const parsed = rp.parseRailwayScript(src);
+      const defs2 = rp.railwayDefs({ ...parsed.defaults, Num_Angle: '45' }, parsed.schema);
+      return defs2.includes('Num_Angle=45') && defs2.includes('Str_Angle="45"') && defs2.includes('Length=54');
+    })(), 'число без кавычек, строка в кавычках');
   check('ж/д: имя файла из кода типа и размеров',
     rp.railwayCode({ ...rparsed.defaults, Track_Type: 'ABC', ABC_Length: 144 }, rparsed.schema) === 'BRIO_ABC_144'
     && rp.railwayCode({ ...rparsed.defaults, Track_Type: 'ABD', ABD_Angle: '90' }, rparsed.schema) === 'BRIO_ABD_90');

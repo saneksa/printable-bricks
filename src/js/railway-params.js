@@ -135,7 +135,8 @@ function parseAnnotation(content) {
   // варианты в кавычках: ["Male","Female"]
   const quoted = [...text.matchAll(/"([^"]+)"/g)].map(m => m[1]);
   if (quoted.length) return { kind: 'select', options: quoted.map(v => ({ value: v, label: optionLabel(v) })) };
-  // варианты без кавычек: Left,Right | 45,90 — значения всегда строки
+  // варианты без кавычек: Left,Right | 45,90. Тип значения решает не этот список,
+  // а объявление параметра (45 или "45") — см. parseRailwayScript.
   const plain = text.split(',').map(s => s.trim()).filter(Boolean);
   if (plain.length > 1 && plain.every(s => /^[-\w.#]+$/.test(s))) {
     return { kind: 'select', options: plain.map(v => ({ value: v, label: optionLabel(v) })) };
@@ -169,7 +170,10 @@ export function parseRailwayScript(source) {
       entry.kind = ann.kind;
       if (ann.kind === 'select') {
         entry.options = ann.options;
-        entry.default = String(value); // значения вариантов всегда строки — сравнение в select точное
+        // Тип значения берём из объявления: CNX_Angle = 90 (число) → в -D без кавычек,
+        // CRV_Angle = "45" (строка) → в кавычках. Скрипт сравнивает их по-разному.
+        entry.numeric = typeof value === 'number';
+        entry.default = String(value); // в списке значения всегда строки — сравнение в select точное
       } else {
         entry.min = ann.min; entry.max = ann.max; entry.step = ann.step;
         entry.default = value;
@@ -214,12 +218,14 @@ export function parseRailwayScript(source) {
   return { schema, defaults, trackTypes: typeEntry.options, groups, color, source };
 }
 
-// Аргументы -D: все параметры скрипта (включая скрытые), строки — в кавычках
+// Аргументы -D: все параметры скрипта (включая скрытые). Строки — в кавычках,
+// числовые наборы вариантов (углы 45/90) — числами: скрипт сравнивает их с числами.
 export function railwayDefs(params, schema) {
   const defs = [];
   for (const entry of schema) {
     const value = params[entry.key] !== undefined ? params[entry.key] : entry.default;
-    defs.push(`${entry.key}=${formatScadValue(value)}`);
+    const numeric = entry.kind === 'select' && entry.numeric && Number.isFinite(Number(value));
+    defs.push(`${entry.key}=${numeric ? Number(value) : formatScadValue(value)}`);
   }
   return defs;
 }

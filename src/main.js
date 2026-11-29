@@ -625,7 +625,7 @@ function refreshPieceGeometry(piece) {
 // только карточки, которые реально видны на экране, по одной — иначе первый проход
 // стоил бы 58 построений движком (~1–1,5 минуты CPU) сразу при открытии вкладки.
 const thumbClient = new RenderClient(); // отдельный клиент: не отменяет рендеры деталей
-const THUMB_KEY = 'printable-bricks-thumbs-v1';
+const THUMB_KEY = 'printable-bricks-thumbs-v2';
 const thumbCache = new Map(); // тип → data-URL
 const thumbWanted = new Set(); // типы, для которых превью нужно (карточка в зоне видимости)
 let thumbRunning = false;
