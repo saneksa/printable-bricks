@@ -401,6 +401,20 @@ function syncRailwayTypeSelect() {
   if (model && model.id === 'railway') $('railway-type').value = String(model.state.params.Track_Type);
 }
 
+// Средняя колонка: 3D-вид или холст схемы. В режиме схемы можно посмотреть собранную
+// дорогу в 3D (кнопка «Показать в 3D») — тогда показываем 3D, но остаёмся в схеме.
+let layoutPreview = false;
+function applyMiddleColumn() {
+  const layoutActive = activeId === 'railway' && railwayMode === 'layout';
+  const preview = layoutActive && layoutPreview;
+  $('view').hidden = layoutActive && !preview;
+  $('layout-view').hidden = !layoutActive || preview;
+  $('hint-piece').hidden = layoutActive;
+  $('hint-layout').hidden = !layoutActive;
+  $('export-actions').hidden = layoutActive;
+  $('btn-back-to-layout').hidden = !preview;
+}
+
 // ---------- Переключение вкладок ----------
 function switchModel(id) {
   if (id !== 'railway' && !models[id]) return;
@@ -416,11 +430,8 @@ function switchModel(id) {
   $('railway-setup').hidden = !models.railway || railwayMode === 'layout';
   $('railway-layout').hidden = !models.railway || railwayMode !== 'layout';
   const layoutActive = id === 'railway' && railwayMode === 'layout';
-  $('view').hidden = layoutActive;
-  $('layout-view').hidden = !layoutActive;
-  $('hint-piece').hidden = layoutActive;
-  $('hint-layout').hidden = !layoutActive;
-  $('export-actions').hidden = layoutActive;
+  if (!layoutActive) layoutPreview = false;
+  applyMiddleColumn();
   viewer.setBodyColor(model && model.color);
   viewer.setGridVisible(!!(model && model.needsGrid));
   if (model && model.needsGrid) viewer.setGridPitch(model.gridPitch);
@@ -449,16 +460,13 @@ let railwayMode = 'piece'; // 'piece' | 'layout'
 
 function setRailwayMode(mode) {
   railwayMode = mode;
+  layoutPreview = false;
   $('railway-mode-piece').classList.toggle('tab--active', mode === 'piece');
   $('railway-mode-layout').classList.toggle('tab--active', mode === 'layout');
   $('railway-setup').hidden = mode !== 'piece';
   $('railway-layout').hidden = mode !== 'layout';
   const layoutActive = railwayMode === 'layout';
-  $('view').hidden = layoutActive;
-  $('layout-view').hidden = !layoutActive;
-  $('hint-piece').hidden = layoutActive;
-  $('hint-layout').hidden = !layoutActive;
-  $('export-actions').hidden = layoutActive;
+  applyMiddleColumn();
   if (layoutActive) {
     buildLayoutPanel();
     refreshPieceConnectors();
@@ -842,8 +850,79 @@ $('btn-layout-parts').addEventListener('click', () => {
   saveText(lines.join('\n'), `BRIO_layout_${layout.pieces.length}дет.txt`);
 });
 
-// Кеш построенных вариантов деталей между экспортами: тип+параметры → STL.
+// Кеш построенных вариантов деталей между экспортами/предпросмотром: тип+параметры → STL.
 const layoutStlCache = new Map();
+
+// Собирает один STL всей схемы: одинаковые варианты строятся один раз, тело
+// вставляется столько раз, сколько таких деталей в раскладке.
+async function buildLayoutStl(onProgress) {
+  const model = models.railway;
+  const variants = new Map(); // ключ → { piece, count }
+  for (const piece of layout.pieces) {
+    const key = piece.type + '|' + JSON.stringify(piece.params);
+    const entry = variants.get(key) || { piece, count: 0 };
+    entry.count++;
+    variants.set(key, entry);
+  }
+  const total = variants.size;
+  let done = 0;
+  for (const [key, { piece }] of variants) {
+    if (layoutStlCache.has(key)) continue;
+    if (onProgress) onProgress(`Строю детали: ${done + 1} из ${total}…`);
+    const defs = railwayDefs(piece.params, model.schema);
+    layoutStlCache.set(key, await renderOnce(model.source, defs));
+    done++;
+  }
+  const buffers = [];
+  const placements = [];
+  for (const piece of layout.pieces) {
+    const key = piece.type + '|' + JSON.stringify(piece.params);
+    buffers.push(layoutStlCache.get(key));
+    placements.push({ x: piece.x, y: piece.y, angle: piece.angle });
+  }
+  return { merged: mergeStl(buffers, placements), total };
+}
+
+// Показать собранную дорогу в 3D. Строит детали (из кеша — сразу), переключает
+// среднюю колонку на 3D; «К схеме» возвращает холст.
+async function showLayoutPreview() {
+  if (!layout.pieces.length) return;
+  if (layout.pieces.some(piece => !piece.frames)) {
+    setNotice('Подождите: формы деталей ещё разбираются.');
+    return;
+  }
+  const preview = $('btn-layout-preview');
+  const exportButton = $('btn-layout-stl');
+  preview.disabled = true;
+  exportButton.disabled = true;
+  try {
+    const { merged, total } = await buildLayoutStl(text => { $('status-line').textContent = text; });
+    setLayoutPreview(true);
+    viewer.resize(); // 3D-панель только что показана — пересчитать размер холста
+    viewer.userMoved = false;
+    viewer.setModel(merged);
+    $('status-line').textContent = `Предпросмотр дороги: ${layout.pieces.length} деталей · ${total} вариантов`;
+  } catch (error) {
+    setLayoutPreview(false);
+    setError(`Не удалось построить дорогу: ${error.message}`);
+  }
+  preview.disabled = false;
+  exportButton.disabled = false;
+}
+
+// Переключение средней колонки в предпросмотр и обратно.
+function setLayoutPreview(on) {
+  if (layoutPreview === on) { applyMiddleColumn(); return; }
+  layoutPreview = on;
+  applyMiddleColumn();
+  if (!on) {
+    layoutEditor.refresh();
+    setLayoutStatus();
+  }
+}
+
+$('btn-layout-preview').addEventListener('click', () => showLayoutPreview());
+$('btn-back-to-layout').addEventListener('click', () => setLayoutPreview(false));
 
 $('btn-layout-stl').addEventListener('click', async () => {
   const model = models.railway;
@@ -853,36 +932,14 @@ $('btn-layout-stl').addEventListener('click', async () => {
   const progress = $('layout-progress');
   progress.hidden = false;
   try {
-    // Одинаковые детали строим один раз: ключ — тип + параметры.
-    const variants = new Map(); // ключ → { piece, count }
-    for (const piece of layout.pieces) {
-      const key = piece.type + '|' + JSON.stringify(piece.params);
-      const entry = variants.get(key) || { piece, count: 0 };
-      entry.count++;
-      variants.set(key, entry);
-    }
-    const total = variants.size;
-    let done = 0;
-    for (const [key, { piece }] of variants) {
-      if (layoutStlCache.has(key)) continue;
-      progress.textContent = `Строю детали: ${done + 1} из ${total}…`;
-      const defs = railwayDefs(piece.params, model.schema);
-      layoutStlCache.set(key, await renderOnce(model.source, defs));
-      done++;
-    }
-    // Раскладка: по телу на каждую деталь схемы (одно тело может использоваться многократно).
-    const buffers = [];
-    const placements = [];
-    for (const piece of layout.pieces) {
-      const key = piece.type + '|' + JSON.stringify(piece.params);
-      buffers.push(layoutStlCache.get(key));
-      placements.push({ x: piece.x, y: piece.y, angle: piece.angle });
-    }
-    const merged = mergeStl(buffers, placements);
+    const { merged, total } = await buildLayoutStl(text => { progress.textContent = text; });
     saveStl(merged, `BRIO_layout_${layout.pieces.length}дет.stl`);
-    // показать дорогу в 3D
-    viewer.setModel(merged);
     progress.hidden = true;
+    // Сразу показать дорогу в 3D: в режиме схемы иначе результат не видно.
+    setLayoutPreview(true);
+    viewer.resize();
+    viewer.userMoved = false;
+    viewer.setModel(merged);
     setNotice(`Готово: ${layout.pieces.length} деталей, ${total} уникальных вариантов — STL скачан.`);
   } catch (error) {
     progress.hidden = true;

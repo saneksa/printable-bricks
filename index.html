@@ -117,6 +117,7 @@
       <!-- Сюда Viewer вставляет холст (canvas) -->
       <div class="view" id="view">
         <div class="view__toolbar">
+          <button type="button" class="button button--small" id="btn-back-to-layout" hidden title="Вернуться к схеме дороги">К схеме</button>
           <button type="button" class="button button--small" id="btn-fit" title="Показать модель целиком">Вписать</button>
           <button type="button" class="button button--small" id="btn-view-iso" title="Изометрический ракурс">Изометрия</button>
           <button type="button" class="button button--small" id="btn-view-top" title="Вид сверху">Сверху</button>
@@ -129,6 +130,7 @@
         <div class="view__toolbar">
           <button type="button" class="button button--small" id="btn-layout-fit" title="Показать всю схему">Вписать</button>
           <button type="button" class="button button--small" id="btn-layout-parts" title="Скачать текстовый список деталей: тип и количество">Список деталей</button>
+          <button type="button" class="button button--small" id="btn-layout-preview" title="Собрать дорогу и посмотреть её в 3D">Показать в 3D</button>
           <button type="button" class="button button--primary" id="btn-layout-stl" title="Построить все детали и скачать одним STL">Скачать STL дороги</button>
         </div>
         <div class="layout-progress" id="layout-progress" hidden>Строю детали…</div>
