@@ -249,6 +249,9 @@ const LEGO_PARAM_SCHEMA = [
   { key: 'stud_diameter_reduction', label: 'Уменьшение диаметра шипа', unit: 'мм', group: 'fit', compat: true,
     min: 0, max: 0.6, step: 0.05,
     help: 'Уменьшение полного диаметра шипа; больше — свободнее посадка. Начинайте с 0,1 мм.' },
+  { key: 'stud_height', label: 'Длина шипа', unit: 'мм', group: 'fit',
+    min: 0.8, max: 3, step: 0.05,
+    help: 'Высота шипа над корпусом. Чуть длиннее — глубже входит в нижнюю деталь и держит сильнее.' },
   { key: 'body_height', label: 'Высота корпуса', unit: 'мм', group: 'size',
     min: 4, max: 24, step: 0.1,
     help: 'Высота стенок кирпичика без шипов.' },
@@ -263,7 +266,7 @@ const LEGO_PARAM_SCHEMA = [
     help: 'Уменьшает полную ширину и длину корпуса, не меняя шаг шипов.' },
   { key: 'tube_outer_diameter', label: 'Наружный ⌀ трубки', unit: 'мм', group: 'mount', compat: true,
     min: 4, max: 8, step: 0.01,
-    help: 'Полая трубка в промежутке между четырьмя шипами.' },
+    help: 'Полая трубка в промежутке между четырьмя шипами. Меньше — свободнее посадка.' },
   { key: 'tube_inner_diameter', label: 'Внутренний ⌀ трубки', unit: 'мм', group: 'mount', compat: true,
     min: 2, max: 6.5, step: 0.01,
     help: 'Отверстие трубки под шип перевёрнутой детали.' },
@@ -283,7 +286,7 @@ const LEGO_GROUPS = {
 export function createLegoModel(source) {
   const scalarKeys = LEGO_PARAM_SCHEMA.map(p => p.key);
   const defaults = parseScadDefaultsFor(source, scalarKeys);
-  return makeGridModel({
+  const model = makeGridModel({
     id: 'lego',
     tabLabel: 'Lego',
     source,
@@ -299,6 +302,18 @@ export function createLegoModel(source) {
       .filter(p => p.compat && params[p.key] !== defs[p.key])
       .map(p => `Изменён параметр «${p.label}»: посадка может отличаться от заводских деталей LEGO.`),
   });
+  // Миграция сохранений: в старой версии наружный диаметр трубки был 6,52 мм.
+  // Если пользователь его не менял, подставляем новый 6,44 — иначе правка скрипта
+  // не подействует на уже сохранённые кирпичики.
+  const baseValidateState = model.validateState;
+  model.validateState = raw => {
+    const state = baseValidateState(raw);
+    if (state && raw && raw.params && raw.params.tube_outer_diameter === 6.52) {
+      state.params.tube_outer_diameter = defaults.tube_outer_diameter;
+    }
+    return state;
+  };
+  return model;
 }
 
 // ---------------------------------------------------------------------------
