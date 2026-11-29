@@ -245,6 +245,28 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
     check('схема: путь кривой для холста — дуга R_ось=110 с центром (−110, 0)',
       paths.length === 1 && paths[0].kind === 'arc' && Math.abs(paths[0].cx - -110) < 0.01 && Math.abs(paths[0].cy) < 0.01 && Math.abs(paths[0].r - 110) < 0.01,
       JSON.stringify(paths));
+    // Контур на холсте обязан начинаться в начале пути и заканчиваться на торце B —
+    // для «Влево» и «Вправо» (у Right центр дуги с другой стороны, стартовый угол +180°).
+    check('схема: контур кривой начинается в (0,0) и заканчивается на торце B — Left и Right',
+      (() => {
+        const mkDump = dir => ({
+          width: 40,
+          radii: { Short: 90 },
+          sets: {
+            CRV: [['curve', ['curve', [['curveType', 'Short'], ['curveDir', dir], ['curveAngle', 90], ['parent', null], ['connectorA', 'Female'], ['connectorB', 'Male']]]]],
+          },
+        });
+        const fits = dir => {
+          const d = mkDump(dir);
+          const p = lg.buildPiecePaths(d, 'CRV', {})[0];
+          const b = lg.buildConnectorFrames(d, {}, 'CRV', {}).find(c => c.slot === 'conB');
+          const rad = Math.PI / 180;
+          const s = { x: p.cx + p.r * Math.cos(p.a1 * rad), y: p.cy + p.r * Math.sin(p.a1 * rad) };
+          const e = { x: p.cx + p.r * Math.cos(p.a2 * rad), y: p.cy + p.r * Math.sin(p.a2 * rad) };
+          return Math.hypot(s.x, s.y) < 1e-6 && Math.hypot(e.x - b.x, e.y - b.y) < 1e-6;
+        };
+        return fits('Left') && fits('Right');
+      })());
     check('схема: склейка STL — счётчик треугольников суммируется',
       (() => {
         const tri = n => { const b = new ArrayBuffer(84 + n * 50); new DataView(b).setUint32(80, n, true); return b; };

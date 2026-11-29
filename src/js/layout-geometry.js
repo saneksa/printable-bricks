@@ -241,7 +241,11 @@ export function buildPiecePaths(dump, type, params) {
       const aRad = start.a * DEG;
       const cx = start.x - dir * radius * Math.cos(aRad);
       const cy = start.y - dir * radius * Math.sin(aRad);
-      paths.push({ kind: 'arc', cx, cy, r: radius, a1: start.a, a2: start.a + dir * angle });
+      // Начальный угол дуги — направление из центра на точку старта. При Left это
+      // касательная старта, при Right центр с другой стороны и угол отличается на 180°
+      // (иначе дуга рисуется не от начала пути, а со сдвигом на 2 радиуса).
+      const a1 = start.a + (dir === 1 ? 0 : 180);
+      paths.push({ kind: 'arc', cx, cy, r: radius, a1, a2: a1 + dir * angle });
     }
   }
   return paths;
