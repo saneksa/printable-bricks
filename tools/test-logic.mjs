@@ -267,6 +267,32 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
         };
         return fits('Left') && fits('Right');
       })());
+    // Стык по СЕРЕДИНЕ кривой (как у «Полудугового переезда» HCX):
+    // parent(straight, src=0.5, dest=0.5, rot=90) — середина кривой должна лечь
+    // ровно на середину прямой, а не уехать на радиус вверх.
+    check('схема: стык по середине кривой кладёт её середину на середину прямой',
+      (() => {
+        const d = {
+          width: 40,
+          radii: { Short: 90 },
+          sets: {
+            HCX: [
+              ['straight', ['straight', [['length', 108], ['parent', null], ['connectorA', 'Female'], ['connectorB', 'Male']]]],
+              ['curve', ['curve', [['curveType', 'Short'], ['curveDir', 'Left'], ['curveAngle', 90],
+                ['parent', [['parentId', 'straight'], ['jointSrc', 0.5], ['jointDest', 0.5], ['jointRot', 90]]],
+                ['connectorA', 'Female'], ['connectorB', 'Male']]]],
+            ],
+          },
+        };
+        const arc = lg.buildPiecePaths(d, 'HCX', {}).find(p => p.kind === 'arc');
+        const rad = Math.PI / 180;
+        const midAngle = (arc.a1 + arc.a2) / 2;
+        const mid = { x: arc.cx + arc.r * Math.cos(midAngle * rad), y: arc.cy + arc.r * Math.sin(midAngle * rad) };
+        const conns = lg.buildConnectorFrames(d, {}, 'HCX', {});
+        const near = (slot, x, y) => conns.some(c => c.slot === slot && Math.abs(c.x - x) < 0.05 && Math.abs(c.y - y) < 0.05);
+        return Math.hypot(mid.x - 0, mid.y - 54) < 0.05
+          && near('conA', 77.8, 21.8) && near('conB', -77.8, 21.8);
+      })(), 'середина дуги должна быть в (0,54), торцы — в (±77.8, 21.8)');
     check('схема: склейка STL — счётчик треугольников суммируется',
       (() => {
         const tri = n => { const b = new ArrayBuffer(84 + n * 50); new DataView(b).setUint32(80, n, true); return b; };

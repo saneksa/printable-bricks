@@ -113,8 +113,8 @@ function centerRadius(dump, curveType) {
 function pathPoint(cmd, t, dump) {
   const v = cmd.values;
   if (cmd.kind === 'anchor') {
-    const pos = v.pos || [0, 0, 0];
-    return { x: pos[0], y: pos[1], a: 0 };
+    // Точка якоря уже сидит в его кадре (resolveCommand), локально он в нуле.
+    return { x: 0, y: 0, a: 0 };
   }
   if (cmd.kind === 'straight') {
     const len = v.length || 0;
@@ -145,10 +145,31 @@ function parseCommand(entry) {
 
 // Вычислить кадр начала команды с учётом цепочки родителей.
 // frames: id команды → кадр (заполняется по мере обхода).
+// Для якоря кадр — это его ТОЧКА: смещение pos досчитывается здесь, как в скрипте
+// (applyAnchorXform: initPos + rotate(pos, initRot)), а не теряется при вложенности.
 function resolveCommand(cmd, commandMap, frames, dump, depth = 0) {
   if (frames.has(cmd.id)) return frames.get(cmd.id);
   const v = cmd.values;
   let frame = { x: 0, y: 0, a: 0 };
+  if (cmd.kind === 'anchor') {
+    const pos = v.pos || [0, 0, 0];
+    if (v.parent && depth < 12) {
+      const parentCommand = commandMap.get(v.parent.parentId);
+      if (parentCommand) {
+        const parentStart = resolveCommand(parentCommand, commandMap, frames, dump, depth + 1);
+        const parentPt = pathPoint(parentCommand, v.parent.jointSrc || 0, dump);
+        const anchorAngle = parentStart.a + parentPt.a + (v.parent.jointRot || 0);
+        const rotated = rotatePoint({ x: parentPt.x, y: parentPt.y }, parentStart.a);
+        const worldPt = { x: parentStart.x + rotated.x, y: parentStart.y + rotated.y };
+        const off = rotatePoint({ x: pos[0], y: pos[1] }, anchorAngle);
+        frame = { x: worldPt.x + off.x, y: worldPt.y + off.y, a: anchorAngle };
+      }
+    } else {
+      frame = { x: pos[0], y: pos[1], a: 0 };
+    }
+    frames.set(cmd.id, frame);
+    return frame;
+  }
   if (v.parent && depth < 12) {
     const parentId = v.parent.parentId;
     const parentCommand = commandMap.get(parentId);
@@ -162,10 +183,14 @@ function resolveCommand(cmd, commandMap, frames, dump, depth = 0) {
       const rotated = rotatePoint({ x: parentPt.x, y: parentPt.y }, parentStart.a);
       const worldPt = { x: parentStart.x + rotated.x, y: parentStart.y + rotated.y };
       const worldTangent = parentStart.a + parentPt.a;
-      // кадр потомка: его точка dest совмещается с worldPt, касательная = worldTangent + rot
+      // кадр потомка: его точка dest совмещается с worldPt, касательная = worldTangent + rot.
+      // Угол кадра выводим из касательной, а точку dest поворачиваем уже этим углом кадра:
+      // если dest не в начале пути (например, стык по середине кривой — parent(…, 0.5, 0.5, rot)),
+      // поворот на «касательной» сдвигал бы всю деталь.
       const localPt = pathPoint(cmd, dest, dump);
-      const rotatedLocal = rotatePoint({ x: localPt.x, y: localPt.y }, worldTangent + rot);
-      frame = { x: worldPt.x - rotatedLocal.x, y: worldPt.y - rotatedLocal.y, a: worldTangent + rot - localPt.a };
+      const frameAngle = worldTangent + rot - localPt.a;
+      const rotatedLocal = rotatePoint({ x: localPt.x, y: localPt.y }, frameAngle);
+      frame = { x: worldPt.x - rotatedLocal.x, y: worldPt.y - rotatedLocal.y, a: frameAngle };
     }
   }
   frames.set(cmd.id, frame);
