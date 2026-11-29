@@ -79,10 +79,17 @@
           <input type="file" id="railway-script-file" accept=".scad" hidden>
         </div>
         <div id="railway-setup" hidden>
-          <div class="railway-head">
-            <label class="railway-head__label" for="railway-type">Тип детали</label>
-            <select id="railway-type"></select>
+          <div class="piece-current" id="piece-current">
+            <img id="piece-current-img" alt="" width="84" height="63" hidden>
+            <div class="piece-current__text">
+              <span class="railway-head__label">Тип детали</span>
+              <strong id="piece-current-name">—</strong>
+            </div>
           </div>
+          <details class="palette-details" id="piece-palette-details">
+            <summary>Выбрать другую деталь</summary>
+            <div class="palette" id="piece-palette" aria-label="Типы деталей"></div>
+          </details>
           <div class="presets" id="railway-presets" aria-label="Готовые детали"></div>
           <p class="hint">Длины кратны 18 мм. Сначала напечатайте «Тест посадки» и при необходимости
           подгоните «Зазор разъёма». Кнопки камеры над моделью: изометрия, вид сверху, сбоку.</p>
@@ -92,10 +99,10 @@
         </div>
         <div id="railway-layout" hidden>
           <div class="railway-head">
-            <label class="railway-head__label" for="layout-add-type">Добавить деталь</label>
-            <select id="layout-add-type"></select>
+            <span class="railway-head__label">Добавить деталь</span>
           </div>
-          <button type="button" class="button" id="btn-layout-add">Добавить на схему</button>
+          <p class="palette-status" id="palette-status" hidden>Готовлю превью деталей…</p>
+          <div class="palette" id="layout-palette" aria-label="Детали железной дороги"></div>
           <div class="layout-ends" id="layout-ends"></div>
           <div class="railway-actions">
             <button type="button" class="button button--ghost" id="btn-layout-delete" disabled title="Удалить выбранную деталь">Удалить</button>
@@ -105,9 +112,10 @@
             <button type="button" class="button button--ghost" id="btn-layout-clear" title="Убрать все детали">Очистить</button>
             <button type="button" class="button button--ghost" id="btn-change-script-2" title="Загрузить другой файл скрипта">Сменить скрипт…</button>
           </div>
-          <p class="hint">Перетаскивайте детали мышью — при приближении торцов они сцепляются
-          (пол разъёма подстроится сам). Колесо — зум, перетаскивание фона — панорама.
-          Клик по детали выбирает её: параметры появятся справа.</p>
+          <p class="hint">Нажмите на картинку — деталь появится на холсте. Перетаскивайте детали
+          мышью: при приближении торцов они сцепляются (пол разъёма подстроится сам).
+          Колесо — зум, перетаскивание фона — панорама. Клик по детали выбирает её: параметры
+          появятся справа.</p>
         </div>
       </div>
     </aside>

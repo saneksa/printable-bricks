@@ -240,6 +240,31 @@ input[type="number"] {
 /* ---------- Режимы вкладки ж/д и редактор схемы ---------- */
 .mode-toggle { display: flex; gap: 4px; margin-bottom: 10px; }
 #railway-mode-toggle .tab { font-size: 13px; padding: 5px 10px; }
+
+/* Палитра деталей с настоящими превью */
+.palette-status { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+.palette__group { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.palette__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
+.piece-current { display: flex; align-items: center; gap: 10px; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.piece-current img { width: 84px; height: 63px; object-fit: contain; flex: none; }
+.piece-current__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.piece-current__text strong { font-size: 14px; line-height: 1.2; }
+.palette-details { margin: 8px 0 4px; }
+.palette-details > summary { cursor: pointer; font-size: 13px; color: var(--accent-dark); padding: 4px 0; }
+.palette-details[open] > summary { margin-bottom: 4px; }
+.palette__group { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.palette__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
+.piece-card {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  padding: 4px 3px 5px; border: 1px solid var(--line); border-radius: 8px;
+  background: #fff; cursor: pointer; font: inherit; color: inherit; line-height: 1.15;
+}
+.piece-card:hover { border-color: var(--accent); box-shadow: 0 1px 4px rgba(47, 125, 225, 0.18); }
+.piece-card:active { transform: translateY(1px); }
+.piece-card--active { border-color: var(--accent); background: var(--accent-soft); }
+.piece-card img { width: 84px; height: 63px; display: block; object-fit: contain; }
+.piece-card--pending img { background: repeating-linear-gradient(45deg, #eef1f5, #eef1f5 6px, #e4e8ee 6px, #e4e8ee 12px); border-radius: 5px; }
+.piece-card__name { font-size: 11px; text-align: center; color: var(--text); word-break: break-word; }
 .layout-ends { margin-top: 10px; font-size: 13px; line-height: 1.5; }
 .layout-ends__item { display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; }
 .layout-ends__gap { color: var(--muted); }

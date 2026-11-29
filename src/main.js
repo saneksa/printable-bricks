@@ -20,6 +20,7 @@ import {
   buildConnectorFrames, buildPiecePaths, mergeStl,
 } from './js/layout-geometry.js';
 import { createLayoutEditor } from './js/layout-editor.js';
+import { stlPreview } from './js/thumbs.js';
 import { createBlocksModel, createLegoModel, createRailwayModel } from './models.js';
 import blocksSource from './scad/MegaBloks_parametric.scad?raw';
 import legoSource from './scad/Lego_parametric.scad?raw';
@@ -371,34 +372,35 @@ function syncPresets() {
   }
 }
 
-// ---------- Выпадающий список типов ж/д ----------
-function buildRailwayTypeSelect(model) {
-  const select = $('railway-type');
-  select.replaceChildren();
-  const byCode = new Map(model.parsed.trackTypes.map(o => [String(o.value), o]));
-  for (const group of model.parsed.groups) {
-    const og = document.createElement('optgroup');
-    og.label = group.label;
-    for (const code of group.codes) {
-      const option = byCode.get(code);
-      if (!option) continue;
-      const el = document.createElement('option');
-      el.value = String(option.value);
-      el.textContent = option.label;
-      og.append(el);
-    }
-    select.append(og);
-  }
-  select.value = String(model.state.params.Track_Type);
-  select.onchange = () => {
-    model.state.params.Track_Type = select.value;
+// ---------- Выбор типа детали в режиме «Одна деталь»: палитра с превью ----------
+function buildPiecePalette(model) {
+  const box = $('piece-palette');
+  if (box.dataset.built === '1' && paletteModel === model) { syncRailwayTypeSelect(); return; }
+  buildPalette(box, model, type => {
+    model.state.params.Track_Type = type;
+    syncRailwayTypeSelect();
     panel.refresh();
+    refitPending = true;
     changed();
-  };
+  }, code => code === String(model.state.params.Track_Type));
+  box.dataset.built = '1';
+  syncRailwayTypeSelect();
 }
+
+// Шапка режима «Одна деталь»: превью и имя выбранной детали + подсветка в палитре.
 function syncRailwayTypeSelect() {
   const model = activeModel();
-  if (model && model.id === 'railway') $('railway-type').value = String(model.state.params.Track_Type);
+  if (!model || model.id !== 'railway') return;
+  const code = String(model.state.params.Track_Type);
+  const option = model.parsed.trackTypes.find(o => String(o.value) === code);
+  $('piece-current-name').textContent = option ? option.label : code;
+  const img = $('piece-current-img');
+  const url = thumbCache.get(code);
+  img.src = url || '';
+  img.hidden = !url;
+  for (const card of document.querySelectorAll('#piece-palette .piece-card')) {
+    card.classList.toggle('piece-card--active', card.dataset.type === code);
+  }
 }
 
 // Средняя колонка: 3D-вид или холст схемы. В режиме схемы можно посмотреть собранную
@@ -445,7 +447,7 @@ function switchModel(id) {
   } else {
     if (model) {
       if (model.needsGrid) { syncFieldSize(); editor.refresh(); }
-      if (id === 'railway') buildRailwayTypeSelect(model);
+      if (id === 'railway') buildPiecePalette(model);
     }
   }
   // Детали ж/д рендерятся по своим событиям (установка скрипта, изменение параметров, выход
@@ -476,7 +478,7 @@ function setRailwayMode(mode) {
     for (const piece of layout.pieces) refreshPieceGeometry(piece);
   } else {
     const model = models.railway;
-    if (model) buildRailwayTypeSelect(model);
+    if (model) buildPiecePalette(model);
     buildPanel();
     changed();
   }
@@ -617,26 +619,139 @@ function refreshPieceGeometry(piece) {
   }, 100);
 }
 
+// ---------- Палитра деталей с превью ----------
+// Превью строятся из того же STL, что печатается: движок прогоняет каждую форму
+// с параметрами по умолчанию, картинка кэшируется в localStorage (ключ — скрипт).
+const thumbClient = new RenderClient(); // отдельный клиент: не отменяет рендеры деталей
+const THUMB_KEY = 'printable-bricks-thumbs-v1';
+const thumbCache = new Map(); // тип → data-URL
+let thumbJob = null;
+
+function scriptSignature(text) {
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) | 0;
+  return `${(hash >>> 0).toString(36)}-${text.length}`;
+}
+
+function loadThumbCache(model) {
+  if (!model) return;
+  try {
+    const raw = JSON.parse(localStorage.getItem(THUMB_KEY));
+    if (raw && raw.signature === scriptSignature(model.source) && raw.items) {
+      for (const [type, url] of Object.entries(raw.items)) thumbCache.set(type, url);
+    }
+  } catch (error) { /* повреждённый кэш — просто перегенерируем */ }
+}
+
+function saveThumbCache(model) {
+  if (!model) return;
+  try {
+    localStorage.setItem(THUMB_KEY, JSON.stringify({
+      signature: scriptSignature(model.source),
+      items: Object.fromEntries(thumbCache),
+    }));
+  } catch (error) { /* хранилище переполнено — превью останутся в памяти */ }
+}
+
+// Постепенно дорисовываем превью всем формам; палитра обновляется по мере готовности.
+function ensureThumbs(model) {
+  if (thumbJob || !model) return thumbJob;
+  thumbJob = (async () => {
+    const types = model.parsed.trackTypes.map(t => String(t.value));
+    let made = 0;
+    for (const type of types) {
+      if (thumbCache.has(type)) continue;
+      setPaletteProgress(made + 1, types.length);
+      try {
+        const params = { ...model.defaults, Track_Type: type };
+        const stl = await renderOnce(model.source, railwayDefs(params, model.schema), thumbClient);
+        const url = stlPreview(stl, { color: model.color || '#f0d2a8' });
+        if (url) thumbCache.set(type, url);
+      } catch (error) { /* форма не построилась — карточка останется с заглушкой */ }
+      made++;
+      refreshPaletteImage(type);
+    }
+    setPaletteProgress(0, types.length);
+    saveThumbCache(model);
+  })();
+  return thumbJob;
+}
+
+function setPaletteProgress(done, total) {
+  const el = $('palette-status');
+  if (!el) return;
+  if (!done) { el.hidden = true; return; }
+  el.hidden = false;
+  el.textContent = `Готовлю превью деталей: ${done} из ${total}…`;
+}
+
+function refreshPaletteImage(type) {
+  const url = thumbCache.get(type);
+  if (!url) return;
+  for (const img of document.querySelectorAll(`img[data-thumb-type="${type}"]`)) {
+    img.src = url;
+    img.parentElement.classList.remove('piece-card--pending');
+  }
+}
+
+// Карточка палитры: картинка детали + короткое имя.
+function pieceCard(option) {
+  const code = String(option.value);
+  const label = String(option.label);
+  const name = label.replace(/\s*\([^)]*\)\s*$/, '');
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.className = 'piece-card';
+  card.dataset.type = code;
+  card.title = `${name} · ${code}`;
+  card.setAttribute('aria-label', `Добавить деталь: ${name}`);
+  const img = document.createElement('img');
+  img.alt = '';
+  img.dataset.thumbType = code;
+  img.width = 84;
+  img.height = 63;
+  const url = thumbCache.get(code);
+  if (url) img.src = url;
+  else card.classList.add('piece-card--pending');
+  const caption = document.createElement('span');
+  caption.className = 'piece-card__name';
+  caption.textContent = name;
+  card.append(img, caption);
+  return card;
+}
+
+let paletteModel = null;
+function buildPalette(box, model, onPick, isActive) {
+  const byCode = new Map(model.parsed.trackTypes.map(o => [String(o.value), o]));
+  box.replaceChildren();
+  for (const group of model.parsed.groups) {
+    const codes = group.codes.filter(code => byCode.has(code));
+    if (!codes.length) continue;
+    const title = document.createElement('p');
+    title.className = 'palette__group';
+    title.textContent = group.label;
+    box.append(title);
+    const grid = document.createElement('div');
+    grid.className = 'palette__grid';
+    for (const code of codes) {
+      const card = pieceCard(byCode.get(code));
+      if (isActive && isActive(code)) card.classList.add('piece-card--active');
+      card.addEventListener('click', () => onPick(code));
+      grid.append(card);
+    }
+    box.append(grid);
+  }
+  paletteModel = model;
+  ensureThumbs(model);
+}
+
 // ---------- Панель и статус режима схемы ----------
 function buildLayoutPanel() {
   const model = models.railway;
-  const addSelect = $('layout-add-type');
-  if (addSelect.options.length !== model.parsed.trackTypes.length) {
-    addSelect.replaceChildren();
-    const byCode = new Map(model.parsed.trackTypes.map(o => [String(o.value), o]));
-    for (const group of model.parsed.groups) {
-      const og = document.createElement('optgroup');
-      og.label = group.label;
-      for (const code of group.codes) {
-        const option = byCode.get(code);
-        if (!option) continue;
-        const el = document.createElement('option');
-        el.value = String(option.value);
-        el.textContent = option.label;
-        og.append(el);
-      }
-      addSelect.append(og);
-    }
+  const palette = $('layout-palette');
+  if (palette.dataset.built !== '1' || paletteModel !== model) {
+    buildPalette(palette, model, type => addPieceToLayout(type));
+    palette.dataset.built = '1';
   }
   const selected = layout.pieces.find(p => p.id === layout.selectedId);
   if (selected) {
@@ -734,17 +849,27 @@ function layoutOpenEnds() {
 function norm180(a) { a = ((a % 360) + 360) % 360; return a > 180 ? a - 360 : a; }
 
 // ---------- Кнопки схемы ----------
-$('btn-layout-add').addEventListener('click', () => {
+// Свободное место на холсте: ближайшая ячейка сетки, где ещё нет детали.
+function freeSpot() {
+  for (let i = 0; i < 400; i++) {
+    const x = 40 + (i % 10) * 70;
+    const y = -40 - Math.floor(i / 10) * 70;
+    if (!layout.pieces.some(p => Math.hypot(p.x - x, p.y - y) < 45)) return { x, y };
+  }
+  return { x: 40, y: -40 };
+}
+
+function addPieceToLayout(type) {
   const model = models.railway;
-  if (!model) return;
+  if (!model || !type) return;
   layoutSnapshot();
-  const type = String($('layout-add-type').value || 'STR');
+  const spot = freeSpot();
   const piece = {
     id: layout.nextId++,
-    type,
-    params: { ...model.defaults, Track_Type: type },
-    x: 40 + (layout.pieces.length % 5) * 60,
-    y: -40 - Math.floor(layout.pieces.length / 5) * 60,
+    type: String(type),
+    params: { ...model.defaults, Track_Type: String(type) },
+    x: spot.x,
+    y: spot.y,
     angle: 0,
   };
   layout.pieces.push(piece);
@@ -753,7 +878,7 @@ $('btn-layout-add').addEventListener('click', () => {
   layoutEditor.render();
   layoutChanged();
   refreshPieceGeometry(piece);
-});
+}
 $('btn-layout-delete').addEventListener('click', () => {
   if (layout.selectedId === null) return;
   layoutSnapshot();
@@ -948,9 +1073,9 @@ $('btn-layout-stl').addEventListener('click', async () => {
   button.disabled = false;
 });
 
-function renderOnce(source, defs) {
+function renderOnce(source, defs, renderClient = client) {
   return new Promise((resolve, reject) => {
-    client.render(source, defs, result => {
+    renderClient.render(source, defs, result => {
       if (result.ok) resolve(result.stl);
       else reject(new Error(result.message || 'движок вернул ошибку'));
     });
@@ -1016,6 +1141,10 @@ function installRailwayScript(script) {
   // команды нового скрипта другие — кеш геометрии схемы больше не годится
   layoutGeomCache.clear();
   layoutStlCache.clear();
+  thumbCache.clear();
+  thumbJob = null;
+  $('layout-palette').dataset.built = '';
+  loadThumbCache(model);
   for (const piece of layout.pieces) { delete piece.frames; delete piece.paths; }
   refreshPieceConnectors();
   railwayScript = script;
@@ -1130,6 +1259,7 @@ $('btn-share').addEventListener('click', async () => {
 
 // ---------- Запуск ----------
 layoutLoad();
+loadThumbCache(models.railway); // превью деталей из прошлой сессии
 syncFieldSize();
 editor.refresh();
 switchModel(activeId);
