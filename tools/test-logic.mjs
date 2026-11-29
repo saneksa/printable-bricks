@@ -31,6 +31,17 @@ const src = fs.readFileSync(scadPath, 'utf8');
 const defaults = sp.parseScadDefaults(src);
 check('defaults: cells_x=2 cells_y=1 use_cell_map=false', defaults.cells_x === 2 && defaults.cells_y === 1 && defaults.use_cell_map === false);
 check('defaults: cell_map — L-образная маска из скрипта', eq(defaults.cell_map, [[1, 0], [1, 0], [1, 1]]));
+check('defaults: тип детали block и новые размеры читаются из скрипта',
+  defaults.part === 'block' && defaults.chassis_thickness === 7.9 && defaults.wheel_diameter === 22.3
+  && defaults.brio_width === 40 && defaults.adapter_height === 26);
+check('scad-select: part — четыре детали с подписями из аннотации',
+  eq(sp.parseScadSelect(src, 'part'), [
+    { value: 'block', label: 'Обычный блок' },
+    { value: 'wheel_base', label: 'Колёсное шасси' },
+    { value: 'wheel', label: 'Колесо' },
+    { value: 'brio_adapter', label: 'Переходник BRIO' },
+  ]));
+check('scad-select: у параметра без списка вариантов — null', sp.parseScadSelect(src, 'pitch') === null);
 check('defaults: все параметры PARAM_SCHEMA — числа, pitch = 31.5', sp.PARAM_SCHEMA.every(p => typeof defaults[p.key] === 'number') && defaults.pitch === 31.5);
 check('PARAM_SCHEMA: у каждого параметра есть группа, подсказка и корректные границы',
   sp.PARAM_SCHEMA.every(p => sp.GROUP_LABELS[p.group] && p.help && p.min < p.max && p.step > 0));
@@ -190,6 +201,97 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
       l2.rc === 0 ? `объём ${la2.volume.toFixed(1)}, треугольников ${la2.triangles}` : sp.extractErrorMessage(l2.log, l2.rc));
   } catch (e) {
     check('Lego: схема и e2e', false, String(e.message));
+  }
+  // ---------- Блоки: четыре типа детали из обновлённого скрипта ----------
+  try {
+    const md = await import(pathToFileURL(path.join(siteDir, 'src', 'models.js')).href);
+    const blocks = md.createBlocksModel(src);
+    const parts = blocks.partOptions.map(o => o.value);
+    check('блоки: из аннотации part разобраны 4 детали',
+      eq(parts, ['block', 'wheel_base', 'wheel', 'brio_adapter']));
+    const keysFor = part => blocks.schemaFor({ params: { part } }).map(p => p.key);
+    check('блоки: панель показывает параметры только выбранной детали',
+      keysFor('wheel').includes('wheel_diameter') && !keysFor('wheel').includes('chassis_thickness')
+      && !keysFor('wheel').includes('stud_diameter')
+      && keysFor('wheel_base').includes('chassis_thickness') && !keysFor('wheel_base').includes('wheel_diameter')
+      && keysFor('brio_adapter').includes('brio_width') && !keysFor('brio_adapter').includes('axle_length')
+      && keysFor('block').includes('body_height') && !keysFor('block').includes('brio_width'));
+    check('блоки: часть параметров скрыта и у сеточных деталей (рёбра только у блока/переходника)',
+      keysFor('wheel_base').includes('stud_diameter') && !keysFor('wheel_base').includes('rib_depth')
+      && keysFor('brio_adapter').includes('rib_depth'));
+
+    const blockState = { grid: grid.trimGrid(PRESETS.find(p => p.id === 'cross').grid()), params: { ...blocks.defaults } };
+    const blockDefs = blocks.defs(blockState, blockState.grid);
+    check('блоки: defs блока — part="block" и маска ячеек',
+      blockDefs[0] === 'part="block"' && blockDefs.includes('use_cell_map=true')
+      && blockDefs.includes('cell_map=[[0,1,0],[1,1,1],[0,1,0]]'));
+
+    const baseState = { grid: grid.createGrid(4, 1, 1), params: { ...blocks.defaults, part: 'wheel_base' } };
+    const baseDefs = blocks.defs(baseState, baseState.grid);
+    check('блоки: defs шасси — прямоугольник cells_x/cells_y без маски',
+      baseDefs[0] === 'part="wheel_base"' && baseDefs.includes('use_cell_map=false')
+      && baseDefs.includes('cells_x=4') && baseDefs.includes('cells_y=1')
+      && !baseDefs.some(d => d.startsWith('cell_map=')));
+
+    const wheelState = { grid: grid.createGrid(3, 2, 0), params: { ...blocks.defaults, part: 'wheel' } };
+    const wheelDefs = blocks.defs(wheelState, null);
+    check('блоки: колесу сетка не нужна — defs без карты ячеек',
+      !blocks.usesGrid(wheelState) && wheelDefs[0] === 'part="wheel"'
+      && !wheelDefs.some(d => /^(use_cell_map|cell_map|cells_x|cells_y)=/.test(d)));
+
+    const tooSmall = { grid: grid.createGrid(1, 1, 0), params: { ...blocks.defaults, part: 'brio_adapter' } };
+    const changedSize = blocks.enforcePart(tooSmall);
+    check('блоки: переходник подтягивается до минимальных 2×2 из полного прямоугольника',
+      changedSize && tooSmall.grid.length === 2 && tooSmall.grid[0].length === 2
+      && tooSmall.grid.every(row => row.every(v => v === 1)));
+
+    check('блоки: имена файлов — тип и размер, без пробелов',
+      blocks.code(blockState, blockState.grid) === 'MegaBloks_3x3_5cells'
+      && blocks.code(baseState, baseState.grid) === 'MegaBloks_wheelbase_1x4'
+      && blocks.code(wheelState, null) === 'MegaBloks_wheel_22.3x12.6'
+      && blocks.code({ grid: grid.createGrid(2, 2, 1), params: { ...blocks.defaults, part: 'brio_adapter' } }, grid.createGrid(2, 2, 1))
+        === 'MegaBloks_brio_adapter_2x2');
+
+    const legacy = blocks.validateState({ grid: [[1, 1, 0], [1, 1, 1]], params: { body_height: 40 } });
+    check('блоки: старое сохранение без part и новых полей не теряет фигуру',
+      legacy && eq(legacy.grid, [[1, 1, 0], [1, 1, 1]]) && legacy.params.part === 'block'
+      && legacy.params.body_height === 40 && legacy.params.chassis_thickness === 7.9);
+    const badPart = blocks.validateState({ grid: [[1]], params: { part: 'нет такой' } });
+    check('блоки: неизвестный тип детали в сохранении заменяется блоком', badPart && badPart.params.part === 'block');
+    const rectSaved = blocks.validateState({ grid: [[1, 0], [1, 1]], params: { part: 'wheel_base' } });
+    check('блоки: сохранённое шасси с дырками восстанавливается прямоугольником',
+      rectSaved && eq(rectSaved.grid, [[1, 1], [1, 1]]));
+
+    const exportBase = blocks.exportValues(baseState, baseState.grid);
+    const exportWheel = blocks.exportValues(wheelState, null);
+    check('блоки: SCAD-экспорт повторяет форму (прямоугольник / колесо)',
+      exportBase.part === 'wheel_base' && exportBase.use_cell_map === false
+      && exportBase.cells_x === 4 && exportBase.cells_y === 1
+      && exportWheel.part === 'wheel' && exportWheel.use_cell_map === false);
+    const rebakedBase = sp.parseScadDefaults(sp.bakeScad(src, exportBase));
+    const rebakedWheel = sp.parseScadDefaults(sp.bakeScad(src, exportWheel));
+    check('блоки: запечённый SCAD шасси и колеса читается обратно',
+      rebakedBase.part === 'wheel_base' && rebakedBase.use_cell_map === false
+      && rebakedBase.cells_x === 4 && rebakedBase.cells_y === 1
+      && rebakedWheel.part === 'wheel' && rebakedWheel.wheel_diameter === 22.3);
+
+    const cases = [
+      ['шасси 4×1', baseState, baseState.grid, [126.2, 59.5, 27.6], 75920],
+      ['колесо', wheelState, null, [22.3, 22.3, 12.56], 3832],
+      ['переходник BRIO 2×2',
+        { grid: grid.createGrid(2, 2, 1), params: { ...blocks.defaults, part: 'brio_adapter' } },
+        grid.createGrid(2, 2, 1), [63, 63, 37.98], 38043],
+    ];
+    for (const [name, st, g, size, volume] of cases) {
+      const res = await run(src, blocks.defs(st, g));
+      if (res.rc !== 0) { check(`блоки e2e ${name}`, false, sp.extractErrorMessage(res.log, res.rc)); continue; }
+      const a = analyzeStl(res.bytes);
+      check(`блоки e2e ${name}`,
+        a.size.every((s, i) => Math.abs(s - size[i]) < 0.2) && Math.abs(a.volume - volume) <= 120,
+        `габариты ${a.size.map(s => s.toFixed(2)).join('x')} (ожидалось ${size.join('x')}), объём ${a.volume.toFixed(0)} (ожидалось ≈${volume})`);
+    }
+  } catch (e) {
+    check('блоки: типы детали, defs и e2e', false, String(e.message));
   }
   // ---------- layout-geometry: дамп и оценщик торцов дороги ----------
   const lg = await imp('layout-geometry.js');

@@ -4,10 +4,10 @@
 // Сеточные модели (Блоки, Lego) строятся одним фабричным createGridModel.
 import {
   PARAM_SCHEMA, GROUP_ORDER, GROUP_LABELS,
-  parseScadDefaults, parseScadDefaultsFor, buildDefs, buildGridDefs, compatWarnings,
+  parseScadDefaults, parseScadDefaultsFor, parseScadSelect, buildDefs, buildGridDefs, compatWarnings, formatScadValue,
 } from './js/scad-params.js';
 import { PRESETS } from './js/presets.js';
-import { cloneGrid, countCells, countIslands, shapeCode, shapeLabel } from './js/grid.js';
+import { cloneGrid, createGrid, trimGrid, gridWidth, gridHeight, countCells, countIslands, shapeCode, shapeLabel, MAX_GRID } from './js/grid.js';
 import { formatNumber, plaGrams, fitsPrinter } from './js/stl-utils.js';
 import { parseRailwayScript, railwayDefs, railwayCode, railwayStatusLabel, validateRailwayParams } from './js/railway-params.js';
 import { parseSlotLetters } from './js/layout-geometry.js';
@@ -34,7 +34,9 @@ function makeGridModel(config) {
       return { grid: cloneGrid(PRESETS[0].grid()), params: { ...defaults } };
     },
 
-    // Восстановление из сохранения/ссылки: null — данные повреждены, берём исходное состояние
+    // Восстановление из сохранения/ссылки: null — данные повреждены, берём исходное состояние.
+    // Недостающие и нечисловые параметры заменяются значениями по умолчанию: после обновления
+    // скрипта в старом сохранении может не быть новых полей, и фигуру из-за этого терять нельзя.
     validateState(raw) {
       try {
         if (!raw || !Array.isArray(raw.grid) || raw.grid.length === 0) return null;
@@ -43,9 +45,13 @@ function makeGridModel(config) {
         if (!raw.grid.every(row => row.length === cols && row.every(v => v === 0 || v === 1 || v === 2))) return null;
         const params = { ...defaults };
         for (const p of config.schema) {
-          const value = raw.params && raw.params[p.key];
-          if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-          params[p.key] = value;
+          const value = raw.params ? raw.params[p.key] : undefined;
+          if (p.kind === 'select') {
+            const match = Array.isArray(p.options) && p.options.find(o => String(o.value) === String(value));
+            if (match) params[p.key] = String(match.value);
+          } else if (typeof value === 'number' && Number.isFinite(value)) {
+            params[p.key] = value;
+          }
         }
         return { grid: cloneGrid(raw.grid), params };
       } catch (error) {
@@ -83,22 +89,154 @@ function makeGridModel(config) {
   };
 }
 
+// Правила формы для типов детали в скрипте MegaBloks. Скрипт умеет четыре детали:
+// обычный блок (маска ячеек), колёсное шасси и переходник BRIO (прямоугольник
+// cells_x × cells_y без маски) и колесо (сетка вообще не нужна).
+const BLOCK_PART_RULES = {
+  block: { grid: 'mask' },
+  wheel_base: { grid: 'rect', minX: 2, minY: 1 },
+  wheel: { grid: 'none' },
+  brio_adapter: { grid: 'rect', minX: 2, minY: 2 },
+};
+const BLOCK_PART_FALLBACK = [
+  { value: 'block', label: 'Обычный блок' },
+  { value: 'wheel_base', label: 'Колёсное шасси' },
+  { value: 'wheel', label: 'Колесо' },
+  { value: 'brio_adapter', label: 'Переходник BRIO' },
+];
+const SCALAR_KEYS = PARAM_SCHEMA.map(p => p.key);
+
+function blockPartOf(state) {
+  return String((state && state.params && state.params.part) || 'block');
+}
+
+// Число для имени файла: 22.3 → «22.3», 12.0 → «12».
+function fileNumber(value) {
+  return String(Number(value).toFixed(1)).replace(/\.0$/, '');
+}
+
 export function createBlocksModel(source) {
   const defaults = parseScadDefaults(source);
-  return makeGridModel({
+  const partOptions = parseScadSelect(source, 'part') || BLOCK_PART_FALLBACK;
+  const schema = [
+    { key: 'part', kind: 'select', label: 'Что строить', group: 'part', options: partOptions,
+      help: 'Блок — любая форма на сетке. Шасси и переходник — прямоугольник заданного размера. Колесо строится отдельно и надевается на ось шасси.' },
+    ...PARAM_SCHEMA,
+  ];
+  const model = makeGridModel({
     id: 'blocks',
     tabLabel: 'Блоки',
     source,
     storageKey: 'printable-bricks-v1',
-    schema: PARAM_SCHEMA,
+    schema,
     groups: { order: GROUP_ORDER, labels: GROUP_LABELS },
     defaults,
-    scalarKeys: PARAM_SCHEMA.map(p => p.key),
+    scalarKeys: SCALAR_KEYS,
     filePrefix: 'MegaBloks_',
     gridPitch: 31.5,
     color: undefined, // фирменный синий блоков
     compat: (params, defs) => compatWarnings(params, defs),
   });
+
+  model.partOptions = partOptions;
+  model.partMeta = part => BLOCK_PART_RULES[String(part)] || BLOCK_PART_RULES.block;
+  // Сохранение шасси/переходника могло остаться от старой версии с дырками в сетке:
+  // при восстановлении сразу приводим его к полному прямоугольнику.
+  const baseValidateState = model.validateState;
+  model.validateState = raw => {
+    const state = baseValidateState(raw);
+    if (state) model.enforcePart(state);
+    return state;
+  };
+  model.partLabel = state => {
+    const part = blockPartOf(state);
+    const option = partOptions.find(o => String(o.value) === part);
+    return option ? option.label : part;
+  };
+  // В панели параметров показываем только то, что относится к выбранной детали.
+  model.schemaFor = state => schema.filter(p => !p.parts || p.parts.includes(blockPartOf(state)));
+  // Колесу сетка не нужна; шасси и переходнику нужен прямоугольник.
+  model.usesGrid = state => model.partMeta(blockPartOf(state)).grid !== 'none';
+  // Привести сетку к требованиям детали: прямоугольник (все ячейки с шипом)
+  // минимального размера. Возвращает true, если сетка изменилась.
+  model.enforcePart = state => {
+    const meta = model.partMeta(blockPartOf(state));
+    if (meta.grid !== 'rect') return false;
+    const w = Math.min(MAX_GRID, Math.max(meta.minX, gridWidth(state.grid) || 0));
+    const h = Math.min(MAX_GRID, Math.max(meta.minY, gridHeight(state.grid) || 0));
+    const isFull = state.grid.length === h
+      && state.grid.every(row => row.length === w && row.every(v => v === 1));
+    if (isFull) return false;
+    state.grid = createGrid(w, h, 1);
+    return true;
+  };
+  model.defs = (state, grid) => {
+    const part = blockPartOf(state);
+    const scalar = SCALAR_KEYS.map(key => `${key}=${formatScadValue(state.params[key])}`);
+    const partDef = `part=${formatScadValue(part)}`;
+    if (part === 'wheel') return [partDef, ...scalar]; // форма колеса сетки не требует
+    if (!grid || countCells(grid) === 0) {
+      throw new Error(part === 'block' ? 'Нарисуйте хотя бы одну ячейку' : 'Задайте размер детали');
+    }
+    if (part === 'block') {
+      return [partDef, 'use_cell_map=true', `cell_map=${formatScadValue(grid)}`, ...scalar];
+    }
+    // Шасси и переходник: скрипт принимает только прямоугольник cells_x × cells_y.
+    const t = trimGrid(grid);
+    return [partDef, 'use_cell_map=false', `cells_x=${gridWidth(t)}`, `cells_y=${gridHeight(t)}`, ...scalar];
+  };
+  model.code = (state, grid) => {
+    const part = blockPartOf(state);
+    if (part === 'wheel') {
+      return `MegaBloks_wheel_${fileNumber(state.params.wheel_diameter)}x${fileNumber(state.params.wheel_thickness)}`;
+    }
+    const t = grid ? trimGrid(grid) : null;
+    const w = t ? gridWidth(t) : 0;
+    const h = t ? gridHeight(t) : 0;
+    // Как и у блоков, имя — «строки x столбцы» (1x4 — четыре ячейки вдоль X).
+    if (part === 'wheel_base') return `MegaBloks_wheelbase_${h}x${w}`;
+    if (part === 'brio_adapter') return `MegaBloks_brio_adapter_${h}x${w}`;
+    return `MegaBloks_${shapeCode(grid)}`;
+  };
+  model.statusHtml = (state, grid, info, totalMs) => {
+    const part = blockPartOf(state);
+    const detail = part === 'wheel'
+      ? `⌀${formatNumber(state.params.wheel_diameter)} × ${formatNumber(state.params.wheel_thickness)} мм`
+      : shapeLabel(grid);
+    return `<b>${model.partLabel(state)}${detail ? ' ' + detail : ''}</b> · `
+      + `${info.size.map(v => formatNumber(v)).join(' × ')} мм · `
+      + `объём ${formatNumber(info.volume / 1000, 2)} см³ · ≈ ${formatNumber(plaGrams(info.volume), 0)} г PLA · `
+      + `построено за ${formatNumber(totalMs / 1000, 2)} с`;
+  };
+  model.notes = (state, grid, info) => {
+    const part = blockPartOf(state);
+    const notes = [];
+    if (part === 'block' && countIslands(grid) > 1) {
+      notes.push(`Фигура распадается на ${countIslands(grid)} отдельных детали — они выйдут одним STL, но это разные предметы.`);
+    }
+    if (!fitsPrinter(info.size)) notes.push('Деталь не поместится на стол 220×220 мм — проверьте размеры своего принтера.');
+    if (part === 'wheel_base') notes.push('Колёса печатаются отдельно: на каждую пару осей нужно два колеса.');
+    notes.push(...compatWarnings(state.params, defaults));
+    return notes;
+  };
+  // Значения для «Скачать SCAD»: те же, что уходят движку, но запечённые в текст скрипта.
+  model.exportValues = (state, grid) => {
+    const part = blockPartOf(state);
+    const values = { ...state.params, part };
+    if (part === 'wheel') {
+      values.use_cell_map = false;
+    } else if (part === 'block') {
+      values.use_cell_map = true;
+      values.cell_map = grid;
+    } else {
+      const t = grid ? trimGrid(grid) : null;
+      values.use_cell_map = false;
+      values.cells_x = t ? gridWidth(t) : 2;
+      values.cells_y = t ? gridHeight(t) : 2;
+    }
+    return values;
+  };
+  return model;
 }
 
 // ---------------------------------------------------------------------------

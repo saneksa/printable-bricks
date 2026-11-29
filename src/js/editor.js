@@ -3,15 +3,17 @@
 // записывает значения в неё и вызывает onChange.
 import { lineCells } from './grid.js';
 
-// createEditor(container, { getGrid, getTool, onChange })
+// createEditor(container, { getGrid, getTool, onChange, isReadOnly })
 //   getGrid()  → массив строк grid[y][x] со значениями 0 | 1 | 2 (grid.js)
 //   getTool()  → чем рисовать: 1 (с шипом) | 2 (без шипа) | 0 (ластик)
 //   onChange() → вызывается после каждого изменения ячеек
+//   isReadOnly() → (необязательно) true — сетка только для показа (прямоугольник шасси и т. п.)
 // Возвращает { refresh() } — перерисовать после внешнего изменения сетки (пресет, поворот, размер поля).
-export function createEditor(container, { getGrid, getTool, onChange }) {
+export function createEditor(container, { getGrid, getTool, onChange, isReadOnly }) {
   let painting = false;   // кнопка мыши зажата
   let paintValue = 1;     // чем рисуем в текущем движении
   let last = null;        // [x, y] последней обработанной ячейки
+  const locked = () => !!(isReadOnly && isReadOnly());
 
   const describe = value => (value === 1 ? 'ячейка с шипом' : value === 2 ? 'ячейка без шипа' : 'пусто');
 
@@ -74,7 +76,7 @@ export function createEditor(container, { getGrid, getTool, onChange }) {
 
   container.addEventListener('pointerdown', event => {
     const cell = event.target.closest('.cell');
-    if (!cell || !container.contains(cell)) return;
+    if (!cell || !container.contains(cell) || locked()) return;
     event.preventDefault(); // не тянуть выделение текста и не прокручивать страницу
     painting = true;
     paintValue = event.button === 2 ? 0 : getTool();
@@ -88,7 +90,7 @@ export function createEditor(container, { getGrid, getTool, onChange }) {
   });
 
   container.addEventListener('pointermove', event => {
-    if (!painting) return;
+    if (!painting || locked()) return;
     const cell = cellFromPoint(event.clientX, event.clientY);
     if (!cell) return;
     const x = Number(cell.dataset.x);
@@ -102,7 +104,7 @@ export function createEditor(container, { getGrid, getTool, onChange }) {
 
   // Клик с клавиатуры (Enter или пробел на сфокусированной ячейке): у такого события detail === 0.
   container.addEventListener('click', event => {
-    if (event.detail !== 0) return;
+    if (event.detail !== 0 || locked()) return;
     const cell = event.target.closest('.cell');
     if (!cell || !container.contains(cell)) return;
     paintValue = getTool();

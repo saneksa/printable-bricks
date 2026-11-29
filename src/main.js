@@ -37,6 +37,7 @@ const MODEL_KEY = 'printable-bricks-model-v1';
 // ---------- Реестр моделей ----------
 const models = { blocks: createBlocksModel(blocksSource) };
 models.blocks.state = loadModelState(models.blocks) || models.blocks.initialState();
+models.blocks.enforcePart?.(models.blocks.state); // сохранение шасси/переходника — всегда прямоугольник
 models.lego = createLegoModel(legoSource);
 models.lego.state = loadModelState(models.lego) || models.lego.initialState();
 
@@ -167,6 +168,11 @@ const editor = createEditor($('editor'), {
   },
   getTool,
   onChange: () => changed(),
+  // Шасси и переходник — всегда прямоугольник: ячейки не рисуются, только размер поля.
+  isReadOnly: () => {
+    const model = activeModel();
+    return !!(model && model.partMeta && model.partMeta(model.state.params.part).grid !== 'mask');
+  },
 });
 let panel = null; // панель параметров пересоздаётся при переключении модели
 
@@ -177,6 +183,12 @@ let lastGood = null;     // { version, stl, code } — последняя УСП
 
 function activeModel() {
   return models[activeId];
+}
+
+// Нужна ли сетка активной модели для построения: у колеса формы на сетке нет.
+function usesGrid(model = activeModel()) {
+  if (!model || !model.needsGrid) return false;
+  return typeof model.usesGrid === 'function' ? model.usesGrid(model.state) : true;
 }
 
 // Любое изменение состояния активной модели: сохранить, запланировать построение (с паузой,
@@ -208,7 +220,7 @@ function renderNow() {
   const st = model.state;
   let grid = null;
   let defs;
-  if (model.needsGrid) {
+  if (usesGrid(model)) {
     grid = trimGrid(st.grid);
     if (!grid) { setNotice('Нарисуйте хотя бы одну ячейку.'); return; }
   }
@@ -245,7 +257,7 @@ function renderNow() {
 function syncExport() {
   const model = activeModel();
   $('btn-export-stl').disabled = !lastGood || lastGood.version !== version;
-  const noShape = !model || (model.needsGrid && countCells(trimGrid(model.state.grid)) === 0);
+  const noShape = !model || (usesGrid(model) && countCells(trimGrid(model.state.grid)) === 0);
   $('btn-export-scad').disabled = noShape;
 }
 function setStatus(html, notes = []) {
@@ -285,17 +297,29 @@ function buildPanel() {
   const model = activeModel();
   if (!model) { $('params').replaceChildren(); panel = null; return; }
   panel = createParamsPanel($('params'), {
-    schema: model.schema,
+    // У моделей с несколькими деталями (Блоки) панель показывает только параметры выбранной.
+    schema: model.schemaFor ? model.schemaFor(model.state) : model.schema,
     groupOrder: model.groups && model.groups.order,
     groupLabels: model.groups && model.groups.labels,
     get: key => model.state.params[key],
     set: (key, value) => {
       model.state.params[key] = value;
       if (key === 'Track_Type') { syncRailwayTypeSelect(); panel.refresh(); } // видимость параметров типа
+      if (key === 'part') {
+        // Другая деталь — другой набор параметров и требований к форме.
+        model.enforcePart?.(model.state);
+        buildPanel();
+        syncFieldSize();
+        syncShapeControls();
+        editor.refresh();
+        renderPresets();
+        refitPending = true;
+      }
       changed();
     },
     isVisible: key => {
       if (key === 'Track_Type') return false; // выбор типа — большой список слева, в панели он лишний
+      if (key === 'part') return true;        // тип детали виден всегда
       const entry = model.schema.find(p => p.key === key);
       if (!entry) return true;
       if (entry.kind === 'hidden') return false; // служебные (цвет предпросмотра и т. п.)
@@ -313,7 +337,11 @@ function renderPresets() {
   blocksBox.replaceChildren();
   railBox.replaceChildren();
   if (!model) return;
+  const gridMode = model.partMeta ? model.partMeta(model.state.params.part).grid : 'mask';
   if (model.needsGrid) {
+    // Пресеты формы есть только у обычного блока: шасси и переходник — прямоугольники,
+    // их размер задаётся полями «Поле, ячеек».
+    if (gridMode !== 'mask') return;
     for (const preset of model.gridPresets) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -358,6 +386,8 @@ function syncPresets() {
   const model = activeModel();
   if (!model) return;
   if (model.needsGrid) {
+    const gridMode = model.partMeta ? model.partMeta(model.state.params.part).grid : 'mask';
+    if (gridMode !== 'mask') return; // у шасси/переходника пресетов формы нет
     const current = JSON.stringify(trimGrid(model.state.grid));
     for (const button of $('presets').children) {
       button.classList.toggle('preset--active', JSON.stringify(trimGrid(button.__preset.grid())) === current);
@@ -417,6 +447,33 @@ function applyMiddleColumn() {
   $('btn-back-to-layout').hidden = !preview;
 }
 
+// Левая колонка «Выберите форму» зависит от типа детали: у блока — рисование маски,
+// у шасси и переходника — только размер прямоугольника, у колеса сетка не нужна.
+function syncShapeControls() {
+  const model = activeModel();
+  const meta = model && model.partMeta ? model.partMeta(model.state.params.part) : { grid: 'mask' };
+  const mode = meta.grid || 'mask';
+  const rect = mode === 'rect';
+  const none = mode === 'none';
+  $('presets').hidden = rect || none;
+  $('grid-size').hidden = none;
+  $('shape-tools').hidden = rect || none;
+  $('shape-editor').hidden = none;
+  $('shape-editor').classList.toggle('editor-box--locked', rect);
+  $('shape-buttons').hidden = rect || none;
+  $('shape-hint').hidden = none;
+  $('part-hint').hidden = !none;
+  if (none) {
+    const label = model && model.partLabel ? model.partLabel(model.state) : 'Эта деталь';
+    $('part-hint').textContent = `${label}: форма задаётся только размерами в панели справа — сетка не нужна.`;
+  }
+  if (!none) {
+    $('shape-hint').textContent = rect
+      ? 'Шасси и переходник — прямоугольник: задайте размер поля, ячейки заполнятся сами.'
+      : 'Нижний ряд — передний край блока. Правая кнопка мыши стирает.';
+  }
+}
+
 // ---------- Переключение вкладок ----------
 function switchModel(id) {
   if (id !== 'railway' && !models[id]) return;
@@ -435,7 +492,7 @@ function switchModel(id) {
   if (!layoutActive) layoutPreview = false;
   applyMiddleColumn();
   viewer.setBodyColor(model && model.color);
-  viewer.setGridVisible(!!(model && model.needsGrid));
+  viewer.setGridVisible(usesGrid(model));
   if (model && model.needsGrid) viewer.setGridPitch(model.gridPitch);
   $('railway-mode-toggle').hidden = !models.railway;
   renderPresets();
@@ -446,7 +503,9 @@ function switchModel(id) {
     setLayoutStatus();
   } else {
     if (model) {
-      if (model.needsGrid) { syncFieldSize(); editor.refresh(); }
+      if (model.needsGrid) { syncFieldSize(); }
+      syncShapeControls();
+      if (model.needsGrid) editor.refresh();
       if (id === 'railway') buildPiecePalette(model);
     }
   }
@@ -1163,6 +1222,7 @@ function resizeField() {
   const width = clamp('grid-width', gridWidth(model.state.grid));
   const depth = clamp('grid-depth', gridHeight(model.state.grid));
   model.state.grid = resizeGrid(model.state.grid, width, depth);
+  model.enforcePart?.(model.state); // шасси/переходник — только полный прямоугольник
   transformGrid(grid => grid);
 }
 $('grid-width').addEventListener('change', resizeField);
@@ -1239,9 +1299,15 @@ $('railway-script-file').addEventListener('change', async event => {
 $('btn-reset-params').addEventListener('click', () => {
   const model = activeModel();
   if (!model) return;
+  // Тип детали не сбрасываем: на «Колесе» кнопка должна вернуть размеры колеса, а не увести на блок.
+  const keepPart = model.state.params.part;
   model.state.params = { ...model.defaults };
-  panel.refresh();
+  if (keepPart !== undefined) model.state.params.part = keepPart;
+  model.enforcePart?.(model.state);
+  buildPanel(); // у блоков от типа детали зависит набор параметров
+  if (model.needsGrid) { syncFieldSize(); syncShapeControls(); editor.refresh(); renderPresets(); }
   if (model.id === 'railway') syncRailwayTypeSelect();
+  refitPending = true;
   changed();
 });
 $('btn-reset-all').addEventListener('click', () => {
@@ -1249,8 +1315,9 @@ $('btn-reset-all').addEventListener('click', () => {
   if (!model) return;
   if (!window.confirm('Вернуть форму и настройки к исходным? Текущая фигура будет потеряна.')) return;
   model.state = model.initialState();
-  panel.refresh();
-  if (model.needsGrid) { syncFieldSize(); editor.refresh(); }
+  model.enforcePart?.(model.state);
+  buildPanel();
+  if (model.needsGrid) { syncFieldSize(); syncShapeControls(); editor.refresh(); renderPresets(); }
   if (model.id === 'railway') syncRailwayTypeSelect();
   refitPending = true;
   changed();
@@ -1268,10 +1335,14 @@ $('btn-export-scad').addEventListener('click', () => {
   if (!model) return;
   if (model.needsGrid) {
     const grid = trimGrid(model.state.grid);
-    if (!grid) return;
-    // ВАЖНО: use_cell_map и cell_map стоят ПОСЛЕ ...state.params. Иначе их перезаписали бы значения
-    // из state.params, а там лежит маска по умолчанию из скрипта.
-    saveText(bakeScad(model.source, { ...model.state.params, use_cell_map: true, cell_map: grid }), `${model.code(model.state, grid)}.scad`);
+    const needGrid = usesGrid(model);
+    if (needGrid && !grid) return;
+    // ВАЖНО: use_cell_map и cell_map (или cells_x/cells_y) стоят ПОСЛЕ ...state.params:
+    // в state.params лежит маска по умолчанию из скрипта, её нельзя оставлять в готовом файле.
+    const values = model.exportValues
+      ? model.exportValues(model.state, grid)
+      : { ...model.state.params, use_cell_map: true, cell_map: grid };
+    saveText(bakeScad(model.source, values), `${model.code(model.state, grid)}.scad`);
   } else {
     saveText(bakeScad(model.source, model.state.params), `${model.code(model.state)}.scad`);
   }

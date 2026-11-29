@@ -123,6 +123,9 @@ input[type="number"] {
 }
 .cell:hover, .cell--painting { outline: 2px solid var(--accent-dark); outline-offset: -2px; }
 .cell:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 1px; }
+/* Сетка только для показа (прямоугольник шасси/переходника): рисовать нельзя. */
+.editor-box--locked .editor { opacity: 0.65; }
+.editor-box--locked .cell { cursor: default; }
 .panel--shape .hint { margin-bottom: 8px; }
 
 /* ---------- 3D-вид ---------- */

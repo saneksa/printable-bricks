@@ -35,7 +35,7 @@
         <div class="presets" id="presets" aria-label="Готовые формы"></div>
 
         <!-- Размер ПОЛЯ редактора (не фигуры): ширина — столбцов по X, глубина — строк по Y -->
-        <div class="grid-size">
+        <div class="grid-size" id="grid-size">
           <span class="grid-size__label" id="grid-size-label">Поле, ячеек:</span>
           <input type="number" id="grid-width" aria-label="Ширина поля в ячейках (столбцов)" title="Ширина поля — число столбцов" min="1" max="20" step="1" value="4" inputmode="numeric">
           <span class="grid-size__times" aria-hidden="true">×</span>
@@ -43,19 +43,20 @@
         </div>
 
         <!-- Чем рисовать: 1 — ячейка с шипом, 2 — ячейка без шипа, 0 — ластик -->
-        <div class="tools" role="radiogroup" aria-label="Чем рисовать">
+        <div class="tools" id="shape-tools" role="radiogroup" aria-label="Чем рисовать">
           <label class="tool"><input type="radio" name="tool" value="1" checked><span class="tool__chip tool__chip--stud" aria-hidden="true"></span>С шипом</label>
           <label class="tool"><input type="radio" name="tool" value="2"><span class="tool__chip tool__chip--flat" aria-hidden="true"></span>Без шипа</label>
           <label class="tool"><input type="radio" name="tool" value="0"><span class="tool__chip tool__chip--empty" aria-hidden="true"></span>Ластик</label>
         </div>
 
         <!-- Квадратная рамка, в которую вписывается сетка ячеек (любых пропорций) -->
-        <div class="editor-box">
+        <div class="editor-box" id="shape-editor">
           <div class="editor" id="editor" aria-label="Схема блока"></div>
         </div>
-        <p class="hint">Нижний ряд — передний край блока. Правая кнопка мыши стирает.</p>
+        <p class="hint" id="shape-hint">Нижний ряд — передний край блока. Правая кнопка мыши стирает.</p>
+        <p class="hint" id="part-hint" hidden>Форма задаётся только размерами в панели справа.</p>
 
-        <div class="buttons">
+        <div class="buttons" id="shape-buttons">
           <button type="button" class="button" id="btn-rotate" title="Повернуть на 90° по часовой стрелке">Повернуть ↻</button>
           <button type="button" class="button" id="btn-mirror-x" title="Отразить слева направо">Отразить ↔</button>
           <button type="button" class="button" id="btn-mirror-y" title="Отразить спереди назад">Отразить ↕</button>
