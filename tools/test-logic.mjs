@@ -43,6 +43,11 @@ check('scad-select: part — четыре детали с подписями и�
     { value: 'brio_adapter', label: 'Переходник BRIO' },
   ]));
 check('scad-select: у параметра без списка вариантов — null', sp.parseScadSelect(src, 'pitch') === null);
+check('scad-select: запятая в подписи (9,6 мм) не режет вариант',
+  eq(sp.parseScadSelect('part = "brick"; // [brick:Кирпич 9,6 мм,plate:Пластина 3,2 мм]', 'part'), [
+    { value: 'brick', label: 'Кирпич 9,6 мм' },
+    { value: 'plate', label: 'Пластина 3,2 мм' },
+  ]));
 check('defaults: все параметры PARAM_SCHEMA — числа, pitch = 31.5', sp.PARAM_SCHEMA.every(p => typeof defaults[p.key] === 'number') && defaults.pitch === 31.5);
 check('PARAM_SCHEMA: у каждого параметра есть группа, подсказка и корректные границы',
   sp.PARAM_SCHEMA.every(p => sp.GROUP_LABELS[p.group] && p.help && p.min < p.max && p.step > 0));

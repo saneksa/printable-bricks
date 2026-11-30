@@ -155,6 +155,8 @@ export function parseScadDefaults(source) {
 
 // Разбор параметра-списка OpenSCAD: `part = "block"; // [block:Обычный блок, wheel:Колесо]`.
 // Возвращает [{ value, label }] или null, если у параметра нет аннотации.
+// В списке с подписями запятая внутри подписи (например, «Кирпич 9,6 мм»)
+// не должна резать вариант: такие хвосты приклеиваем к предыдущей подписи.
 export function parseScadSelect(source, key) {
   const re = new RegExp(`^${key}\\s*=\\s*[^;]+;\\s*//\\s*\\[([^\\]]*)\\]`, 'm');
   const m = re.exec(source);
@@ -163,8 +165,18 @@ export function parseScadSelect(source, key) {
     const s = text.trim();
     return s.length >= 2 && s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s;
   };
+  const segments = m[1].split(',');
+  const items = [];
+  if (m[1].includes(':')) {
+    for (const segment of segments) {
+      if (segment.includes(':') || items.length === 0) items.push(segment);
+      else items[items.length - 1] += ',' + segment;
+    }
+  } else {
+    items.push(...segments);
+  }
   const options = [];
-  for (const item of m[1].split(',')) {
+  for (const item of items) {
     const text = item.trim();
     if (!text) continue;
     const colon = text.indexOf(':');
