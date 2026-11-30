@@ -2,12 +2,12 @@
 // Размеры в мм. Открытая сторона снизу, шипы сверху. F6 → экспорт STL.
 
 /* [Форма] */
-cells_x = 2; // [1:20]
-cells_y = 4; // [1:20]
+cells_x = 2; // [1:28]
+cells_y = 4; // [1:28]
 // false: прямоугольник; true: использовать cell_map ниже.
 use_cell_map = false;
 // Что строить: обычный кирпич или тонкая пластина.
-part = "brick"; // [brick:Кирпич 9.6 мм,plate:Пластина 3.2 мм]
+part = "brick"; // [brick:Кирпич 9.6 мм,plate:Пластина 3.2 мм,baseplate:Основание 2 мм]
 
 /* [Корпус] */
 pitch = 8.0;
@@ -19,6 +19,8 @@ body_clearance = 0.0;
 // Для деталей шириной в одну ячейку (1×1, 1×N): дополнительная толщина
 // внутренней стенки, чтобы они крепче держались. 0 — как раньше.
 narrow_wall_extra = 0.1;
+// Толщина поля основания (baseplate), мм, без шипов.
+baseplate_thickness = 2.0;
 
 /* [Шипы] */
 stud_diameter = 5.1;
@@ -57,6 +59,7 @@ effective_stud_diameter = stud_diameter - stud_diameter_reduction;
 // Пластина — тот же кирпич, но корпус 3,2 мм и крыша 1,0 мм: глубина полости
 // 2,2 мм, шип 1,7 мм входит полностью. Кирпич использует body_height и roof.
 is_plate = part == "plate";
+is_baseplate = part == "baseplate";
 effective_body_height = is_plate ? 3.2 : body_height;
 effective_roof = is_plate ? 1.0 : roof;
 // Узкие детали (1×1 и полосы 1×N) не имеют трубок — им нужна более толстая
@@ -65,12 +68,13 @@ narrow = nx == 1 || ny == 1;
 inner_wall = wall + (narrow ? narrow_wall_extra : 0);
 
 assert(cells_x >= 1 && cells_y >= 1 && cells_x == floor(cells_x) && cells_y == floor(cells_y), "Размеры блока должны быть целыми и не меньше 1");
-assert(part == "brick" || part == "plate", "Неизвестный тип детали: brick или plate");
+assert(part == "brick" || part == "plate" || part == "baseplate", "Неизвестный тип детали: brick, plate или baseplate");
 assert(!use_cell_map || (len(cell_map) > 0 && len(cell_map[0]) > 0 && min([for (row = cell_map) len(row) == len(cell_map[0]) ? 1 : 0]) == 1), "Маска должна быть непустой и прямоугольной");
 assert(!use_cell_map || min([for (row = cell_map, v = row) (v == 0 || v == 1 || v == 2) ? 1 : 0]) == 1, "В маске допустимы только 0, 1 и 2");
 assert(!use_cell_map || max([for (row = cell_map, v = row) v]) > 0, "Маска не содержит ячеек");
 assert(pitch > 0 && body_height > 0 && wall > 0 && roof > 0 && roof < body_height, "Проверьте размеры корпуса и крышу");
 assert(effective_body_height > 0 && effective_roof > 0 && effective_roof < effective_body_height, "Проверьте высоту детали и крышу");
+assert(!is_baseplate || baseplate_thickness > 0, "Толщина основания должна быть больше нуля");
 assert(narrow_wall_extra >= 0 && 2*(wall+narrow_wall_extra) + body_clearance < pitch, "Усиление стенки не помещается в ячейку");
 assert(body_clearance >= 0 && 2*wall + body_clearance < pitch, "Стенки или зазор слишком велики для ячейки");
 assert(stud_diameter_reduction >= 0 && effective_stud_diameter > 0 && effective_stud_diameter < pitch - body_clearance && stud_height > 0, "Проверьте размеры шипа");
@@ -136,4 +140,16 @@ module brick() {
     }
 }
 
-brick();
+// Основание (baseplate): плоское поле без полости и нижних трубок,
+// сверху — обычные шипы. Толщина поля задаётся baseplate_thickness.
+module baseplate() {
+    union() {
+        linear_extrude(height=baseplate_thickness) footprint();
+        for (y = [0:ny-1], x = [0:nx-1])
+            if (cell_value(x, y) == 1)
+                translate([(x+0.5)*pitch, (y+0.5)*pitch, baseplate_thickness-eps])
+                    cylinder(d=effective_stud_diameter, h=stud_height+eps);
+    }
+}
+
+if (is_baseplate) baseplate(); else brick();

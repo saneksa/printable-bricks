@@ -23,6 +23,7 @@ function makeGridModel(config) {
     tabLabel: config.tabLabel,
     needsGrid: true,
     storageKey: config.storageKey,
+    maxGrid: config.maxGrid || MAX_GRID,
     schema: config.schema,
     groups: config.groups, // { order: [ключи групп], labels: {ключ: название} } | undefined
     defaults,
@@ -41,7 +42,8 @@ function makeGridModel(config) {
       try {
         if (!raw || !Array.isArray(raw.grid) || raw.grid.length === 0) return null;
         const cols = raw.grid[0].length;
-        if (raw.grid.length > 20 || cols < 1 || cols > 20) return null;
+        const max = config.maxGrid || MAX_GRID;
+        if (raw.grid.length > max || cols < 1 || cols > max) return null;
         if (!raw.grid.every(row => row.length === cols && row.every(v => v === 0 || v === 1 || v === 2))) return null;
         const params = { ...defaults };
         for (const p of config.schema) {
@@ -70,7 +72,8 @@ function makeGridModel(config) {
     // Строка статуса: имя фигуры, ячейки, габариты, объём, масса, время построения
     statusHtml(state, grid, info, totalMs) {
       const prefix = config.namePrefix ? config.namePrefix(state) : '';
-      return `<b>${prefix}${shapeLabel(grid)}</b> · ячеек: ${countCells(grid)} · `
+      const shape = config.shapeLabel ? config.shapeLabel(state, grid) : shapeLabel(grid);
+      return `<b>${prefix}${shape}</b> · ячеек: ${countCells(grid)} · `
         + `${info.size.map(v => formatNumber(v)).join(' × ')} мм · `
         + `объём ${formatNumber(info.volume / 1000, 2)} см³ · ≈ ${formatNumber(plaGrams(info.volume), 0)} г PLA · `
         + `построено за ${formatNumber(totalMs / 1000, 2)} с`;
@@ -256,6 +259,9 @@ const LEGO_PARAM_SCHEMA = [
   { key: 'narrow_wall_extra', label: 'Усиление стенки у узких деталей', unit: 'мм', group: 'fit',
     min: 0, max: 0.4, step: 0.05,
     help: 'Дополнительная толщина внутренней стенки у деталей 1×1 и 1×N. Больше — крепче держатся, но труднее надеваются.' },
+  { key: 'baseplate_thickness', label: 'Толщина основания', unit: 'мм', group: 'base',
+    min: 1, max: 4, step: 0.1,
+    help: 'Толщина поля основания без шипов. 2 мм — как у вашей тестовой пластины.' },
   { key: 'body_height', label: 'Высота корпуса', unit: 'мм', group: 'size',
     min: 4, max: 24, step: 0.1,
     help: 'Высота стенок кирпичика без шипов.' },
@@ -283,18 +289,19 @@ const LEGO_PARAM_SCHEMA = [
 ];
 
 const LEGO_GROUPS = {
-  order: ['form', 'fit', 'size', 'mount', 'quality'],
-  labels: { form: 'Что строить', fit: 'Посадка', size: 'Размеры', mount: 'Нижнее крепление', quality: 'Качество' },
+  order: ['form', 'fit', 'size', 'base', 'mount', 'quality'],
+  labels: { form: 'Что строить', fit: 'Посадка', size: 'Размеры', base: 'Основание', mount: 'Нижнее крепление', quality: 'Качество' },
 };
 
 export function createLegoModel(source) {
   const partOptions = parseScadSelect(source, 'part') || [
     { value: 'brick', label: 'Кирпич' },
     { value: 'plate', label: 'Пластина' },
+    { value: 'baseplate', label: 'Основание' },
   ];
   const schema = [
     { key: 'part', kind: 'select', label: 'Что строить', group: 'form', options: partOptions,
-      help: 'Кирпич — обычная деталь высотой 9,6 мм. Пластина — тонкая, 3,2 мм: удобна для перекрытий, полов и точной высоты.' },
+      help: 'Кирпич — обычная деталь высотой 9,6 мм. Пластина — тонкая, 3,2 мм. Основание — поле 2 мм с шипами сверху и плоским низом.' },
     ...LEGO_PARAM_SCHEMA,
   ];
   const numericKeys = LEGO_PARAM_SCHEMA.map(p => p.key);
@@ -304,6 +311,7 @@ export function createLegoModel(source) {
     tabLabel: 'Lego',
     source,
     storageKey: 'printable-bricks-lego-v1',
+    maxGrid: 28, // основание до 28×28 ячеек (224×224 мм)
     schema,
     groups: LEGO_GROUPS,
     defaults,
@@ -311,21 +319,69 @@ export function createLegoModel(source) {
     filePrefix: 'Lego_',
     gridPitch: 8,
     color: '#f2cd37', // классический жёлтый
-    namePrefix: state => String(state.params.part) === 'plate' ? 'Пластина ' : '',
-    compat: (params, defs) => LEGO_PARAM_SCHEMA
-      .filter(p => p.compat && params[p.key] !== defs[p.key]
-        && !(String(params.part) === 'plate' && (p.key === 'body_height' || p.key === 'roof')))
-      .map(p => `Изменён параметр «${p.label}»: посадка может отличаться от заводских деталей LEGO.`),
+    namePrefix: state => {
+      const part = String(state.params.part);
+      return part === 'plate' ? 'Пластина ' : part === 'baseplate' ? 'Основание ' : '';
+    },
+    // У основания ширина и высота важнее «строк×столбцов»: показываем X×Y.
+    shapeLabel: (state, grid) => String(state.params.part) === 'baseplate'
+      ? `${gridWidth(grid)}×${gridHeight(grid)}`
+      : shapeLabel(grid),
+    compat: (params, defs) => {
+      const part = String(params.part);
+      const hiddenForBase = new Set(['body_height', 'roof', 'wall', 'narrow_wall_extra',
+        'tube_outer_diameter', 'tube_inner_diameter', 'rod_diameter']);
+      return LEGO_PARAM_SCHEMA
+        .filter(p => p.compat && params[p.key] !== defs[p.key]
+          && !(part === 'baseplate' && hiddenForBase.has(p.key))
+          && !(part === 'plate' && (p.key === 'body_height' || p.key === 'roof')))
+        .map(p => `Изменён параметр «${p.label}»: посадка может отличаться от заводских деталей LEGO.`);
+    },
   });
-  // У пластины высота и крыша фиксированы в скрипте (3,2 и 1,0 мм), ползунки
-  // кирпича к ней не относятся — в панели их не показываем.
-  model.schemaFor = state => String(state.params.part) === 'plate'
-    ? schema.filter(p => p.key !== 'body_height' && p.key !== 'roof')
-    : schema;
+  model.partOptions = partOptions;
+  // У пластины и основания часть параметров кирпича не используется.
+  model.schemaFor = state => {
+    const part = String(state.params.part);
+    if (part === 'baseplate') {
+      const hidden = new Set(['body_height', 'roof', 'wall', 'narrow_wall_extra',
+        'tube_outer_diameter', 'tube_inner_diameter', 'rod_diameter']);
+      return schema.filter(p => !hidden.has(p.key));
+    }
+    if (part === 'plate') {
+      return schema.filter(p => p.key !== 'body_height' && p.key !== 'roof' && p.key !== 'baseplate_thickness');
+    }
+    return schema.filter(p => p.key !== 'baseplate_thickness');
+  };
+  // Основание — всегда прямоугольник; ширина и высота задаются полем ячеек.
+  model.partMeta = part => String(part) === 'baseplate'
+    ? { grid: 'rect', minX: 1, minY: 1, editor: false }
+    : { grid: 'mask' };
+  model.enforcePart = state => {
+    if (String(state.params.part) !== 'baseplate') return false;
+    const w = Math.max(1, Math.min(model.maxGrid, gridWidth(state.grid) || 0));
+    const h = Math.max(1, Math.min(model.maxGrid, gridHeight(state.grid) || 0));
+    const isFull = state.grid.length === h
+      && state.grid.every(row => row.length === w && row.every(v => v === 1));
+    if (isFull) return false;
+    state.grid = createGrid(w, h, 1);
+    return true;
+  };
+  model.shapeHint = (meta, state) => {
+    if (meta.grid !== 'rect') return 'Нижний ряд — передний край кирпичика. Правая кнопка мыши стирает.';
+    const w = gridWidth(state.grid);
+    const h = gridHeight(state.grid);
+    return `Основание: ${w} × ${h} ячеек = ${w * 8} × ${h * 8} мм. Ячейки заполняются сами.`;
+  };
+  model.sizeLabel = state => String(state.params.part) === 'baseplate'
+    ? 'Ширина × высота, ячеек:'
+    : 'Поле, ячеек:';
   const baseCode = model.code;
-  model.code = (state, grid) => String(state.params.part) === 'plate'
-    ? `Lego_plate_${shapeCode(grid)}`
-    : baseCode(state, grid);
+  model.code = (state, grid) => {
+    const part = String(state.params.part);
+    if (part === 'baseplate') return `Lego_baseplate_${gridWidth(grid)}x${gridHeight(grid)}`;
+    if (part === 'plate') return `Lego_plate_${shapeCode(grid)}`;
+    return baseCode(state, grid);
+  };
   // Миграция сохранений: в старой версии наружный диаметр трубки был 6,52 мм,
   // а стержень узких деталей — 3,2 мм. Если пользователь их не менял, подставляем
   // новые значения — иначе правка скрипта не подействует на сохранённые кирпичики.
@@ -336,6 +392,7 @@ export function createLegoModel(source) {
       if (raw.params.tube_outer_diameter === 6.52) state.params.tube_outer_diameter = defaults.tube_outer_diameter;
       if (raw.params.rod_diameter === 3.2) state.params.rod_diameter = defaults.rod_diameter;
     }
+    if (state) model.enforcePart(state);
     return state;
   };
   return model;

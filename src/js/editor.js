@@ -38,10 +38,14 @@ export function createEditor(container, { getGrid, getTool, onChange, isReadOnly
     const grid = getGrid();
     const rows = grid.length;
     const cols = rows ? grid[0].length : 0;
-    // Вписываем сетку в квадратную рамку .editor-box: 12 — внутренние отступы, 4 — промежутки между ячейками.
+    // Вписываем сетку в квадратную рамку .editor-box. Для больших полей (основания
+    // до 28×28) уменьшаем промежутки, иначе сетка не помещается в рамку.
     const box = container.parentElement;
-    const inner = Math.min(box.clientWidth, box.clientHeight) - 12 - (Math.max(cols, rows) - 1) * 4;
-    const cell = Math.max(6, Math.floor(inner / Math.max(cols, rows)));
+    const span = Math.max(cols, rows);
+    const gap = span > 16 ? 2 : 4;
+    const inner = Math.min(box.clientWidth, box.clientHeight) - 12 - (span - 1) * gap;
+    const cell = Math.max(4, Math.floor(inner / span));
+    container.style.gap = `${gap}px`;
     container.style.setProperty('--cols', cols);
     container.style.setProperty('--rows', rows);
     container.style.setProperty('--cell', `${cell}px`);

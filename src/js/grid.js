@@ -15,8 +15,9 @@ export function gridWidth(g) { return g.length ? g[0].length : 0; }
 export function gridHeight(g) { return g.length; }
 
 // Изменение размера сетки; содержимое остаётся привязанным к левому нижнему углу (x = 0, y = 0).
-export function resizeGrid(g, w, h) {
-  if (w < 1 || h < 1 || w > MAX_GRID || h > MAX_GRID) throw new Error(`Размер сетки должен быть от 1 до ${MAX_GRID}`);
+// max — предел для конкретной модели (у Lego допускаются большие основания).
+export function resizeGrid(g, w, h, max = MAX_GRID) {
+  if (w < 1 || h < 1 || w > max || h > max) throw new Error(`Размер сетки должен быть от 1 до ${max}`);
   const out = createGrid(w, h);
   for (let y = 0; y < Math.min(h, g.length); y++) {
     for (let x = 0; x < Math.min(w, g[0].length); x++) out[y][x] = g[y][x];

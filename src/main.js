@@ -456,22 +456,26 @@ function syncShapeControls() {
   const mode = meta.grid || 'mask';
   const rect = mode === 'rect';
   const none = mode === 'none';
+  const showEditor = !none && meta.editor !== false;
   $('presets').hidden = rect || none;
   $('grid-size').hidden = none;
   $('shape-tools').hidden = rect || none;
-  $('shape-editor').hidden = none;
+  $('shape-editor').hidden = !showEditor;
   $('shape-editor').classList.toggle('editor-box--locked', rect);
   $('shape-buttons').hidden = rect || none;
   $('shape-hint').hidden = none;
   $('part-hint').hidden = !none;
+  $('grid-size-label').textContent = model && model.sizeLabel ? model.sizeLabel(model.state) : 'Поле, ячеек:';
   if (none) {
     const label = model && model.partLabel ? model.partLabel(model.state) : 'Эта деталь';
     $('part-hint').textContent = `${label}: форма задаётся только размерами в панели справа — сетка не нужна.`;
   }
   if (!none) {
-    $('shape-hint').textContent = rect
-      ? 'Шасси и переходник — прямоугольник: задайте размер поля, ячейки заполнятся сами.'
-      : 'Нижний ряд — передний край блока. Правая кнопка мыши стирает.';
+    $('shape-hint').textContent = model && model.shapeHint
+      ? model.shapeHint(meta, model.state)
+      : rect
+        ? 'Шасси и переходник — прямоугольник: задайте размер поля, ячейки заполнятся сами.'
+        : 'Нижний ряд — передний край блока. Правая кнопка мыши стирает.';
   }
 }
 
@@ -1204,6 +1208,9 @@ function syncFieldSize() {
   const model = activeGridModel();
   if (!model) return;
   const grid = model.state.grid;
+  const max = model.maxGrid || 20;
+  $('grid-width').max = String(max);
+  $('grid-depth').max = String(max);
   $('grid-width').value = gridWidth(grid);
   $('grid-depth').value = gridHeight(grid);
 }
@@ -1219,12 +1226,14 @@ function transformGrid(transform) {
 function resizeField() {
   const model = activeGridModel();
   if (!model) return;
-  const clamp = (id, fallback) => Math.min(20, Math.max(1, Math.round(Number($(id).value) || fallback)));
+  const max = model.maxGrid || 20;
+  const clamp = (id, fallback) => Math.min(max, Math.max(1, Math.round(Number($(id).value) || fallback)));
   const width = clamp('grid-width', gridWidth(model.state.grid));
   const depth = clamp('grid-depth', gridHeight(model.state.grid));
-  model.state.grid = resizeGrid(model.state.grid, width, depth);
-  model.enforcePart?.(model.state); // шасси/переходник — только полный прямоугольник
+  model.state.grid = resizeGrid(model.state.grid, width, depth, max);
+  model.enforcePart?.(model.state); // шасси/переходник/основание — только полный прямоугольник
   transformGrid(grid => grid);
+  syncShapeControls(); // подсказка с новыми размерами в миллиметрах
 }
 $('grid-width').addEventListener('change', resizeField);
 $('grid-depth').addEventListener('change', resizeField);

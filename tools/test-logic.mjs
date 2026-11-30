@@ -184,20 +184,44 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
     const md = await import(pathToFileURL(path.join(siteDir, 'src', 'models.js')).href);
     const legoSrc = fs.readFileSync(path.join(siteDir, 'src', 'scad', 'Lego_parametric.scad'), 'utf8');
     const lego = md.createLegoModel(legoSrc);
-    const legoKeys = ['part', 'body_height', 'wall', 'roof', 'body_clearance', 'narrow_wall_extra', 'stud_diameter_reduction', 'stud_height',
+    const legoKeys = ['part', 'body_height', 'wall', 'roof', 'body_clearance', 'narrow_wall_extra', 'baseplate_thickness',
+                      'stud_diameter_reduction', 'stud_height',
                       'tube_outer_diameter', 'tube_inner_diameter', 'rod_diameter', 'facets'];
-    check('Lego: схема без pitch, дефолты из скрипта, 5 групп',
+    check('Lego: схема без pitch, дефолты из скрипта, 6 групп',
       legoKeys.every(k => lego.schema.some(p => p.key === k))
       && !lego.schema.some(p => p.key === 'pitch')
       && lego.defaults.part === 'brick' && lego.defaults.body_height === 9.6 && lego.defaults.stud_height === 1.7
       && lego.defaults.tube_outer_diameter === 6.44 && lego.defaults.narrow_wall_extra === 0.1
-      && lego.defaults.rod_diameter === 3.3
+      && lego.defaults.rod_diameter === 3.3 && lego.defaults.baseplate_thickness === 2.0
       && /pitch\s*=\s*8/.test(legoSrc) // шаг 8 мм зафиксирован в самом скрипте
-      && lego.groups.order.length === 5 && lego.code({ grid: [[1, 1], [1, 1]], params: { ...lego.defaults } }, [[1, 1], [1, 1]]) === 'Lego_2x2');
+      && lego.groups.order.length === 6 && lego.maxGrid === 28
+      && lego.partOptions.map(o => o.value).join(',') === 'brick,plate,baseplate'
+      && lego.code({ grid: [[1, 1], [1, 1]], params: { ...lego.defaults } }, [[1, 1], [1, 1]]) === 'Lego_2x2');
     check('Lego: у пластины скрыты высота и крыша кирпича, имя файла отдельное',
       !lego.schemaFor({ params: { ...lego.defaults, part: 'plate' } }).some(p => p.key === 'body_height' || p.key === 'roof')
       && lego.schemaFor({ params: { ...lego.defaults, part: 'brick' } }).some(p => p.key === 'body_height')
       && lego.code({ grid: [[1, 1], [1, 1]], params: { ...lego.defaults, part: 'plate' } }, [[1, 1], [1, 1]]) === 'Lego_plate_2x2');
+    const baseSchema = lego.schemaFor({ params: { ...lego.defaults, part: 'baseplate' } }).map(p => p.key);
+    check('Lego: у основания только поле, шипы и толщина; полость и трубки скрыты',
+      baseSchema.includes('baseplate_thickness') && baseSchema.includes('stud_height') && baseSchema.includes('body_clearance')
+      && !baseSchema.includes('body_height') && !baseSchema.includes('wall') && !baseSchema.includes('tube_outer_diameter')
+      && !baseSchema.includes('rod_diameter') && !baseSchema.includes('narrow_wall_extra')
+      && lego.code({ grid: grid.createGrid(4, 2, 1), params: { ...lego.defaults, part: 'baseplate' } }, grid.createGrid(4, 2, 1)) === 'Lego_baseplate_4x2');
+    const bigBase = lego.validateState({ grid: grid.createGrid(26, 25, 1), params: { ...lego.defaults, part: 'baseplate' } });
+    check('Lego: основание 26×25 сохраняется и приводится к прямоугольнику',
+      bigBase && bigBase.grid.length === 25 && bigBase.grid[0].length === 26
+      && bigBase.grid.every(row => row.every(v => v === 1)) && bigBase.params.part === 'baseplate');
+    const maxBase = lego.validateState({ grid: grid.createGrid(28, 28, 1), params: { ...lego.defaults, part: 'baseplate' } });
+    const overBase = lego.validateState({ grid: grid.createGrid(29, 29, 1), params: { ...lego.defaults, part: 'baseplate' } });
+    check('Lego: лимит основания — 28×28, больше не принимается',
+      maxBase && maxBase.grid.length === 28 && maxBase.grid[0].length === 28 && overBase === null);
+    check('grid: resizeGrid соблюдает переданный лимит 28',
+      grid.resizeGrid(grid.createGrid(1, 1, 1), 28, 28, 28)[0].length === 28
+      && throws(() => grid.resizeGrid(grid.createGrid(1, 1, 1), 29, 29, 28)));
+    const notRectBase = { grid: grid.gridFromRows(['#o', '..']), params: { ...lego.defaults, part: 'baseplate' } };
+    check('Lego: основание всегда прямоугольник',
+      lego.enforcePart(notRectBase) === true && notRectBase.grid.length === 2 && notRectBase.grid[0].length === 2
+      && notRectBase.grid.every(row => row.every(v => v === 1)));
     const migratedLego = lego.validateState({ grid: [[1, 1], [1, 1]], params: { ...lego.defaults, tube_outer_diameter: 6.52, rod_diameter: 3.2 } });
     check('Lego: старое сохранение переходит на новые трубку и стержень',
       migratedLego && migratedLego.params.tube_outer_diameter === 6.44 && migratedLego.params.rod_diameter === 3.3
@@ -236,6 +260,13 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
       l5.rc === 0 && la5 && la5.size.every((s, i) => Math.abs(s - [32, 8, 4.9][i]) < 0.01)
       && Math.abs(la5.volume - 725.0) < 10,
       l5.rc === 0 ? `размеры ${la5.size.map(s => s.toFixed(2)).join('x')}, объём ${la5.volume.toFixed(1)}` : sp.extractErrorMessage(l5.log, l5.rc));
+    const base2x4 = { grid: grid.createGrid(4, 2, 1), params: { ...lego.defaults, part: 'baseplate' } };
+    const l6 = await run(legoSrc, lego.defs(base2x4, grid.trimGrid(base2x4.grid)));
+    const la6 = l6.rc === 0 ? analyzeStl(l6.bytes) : null;
+    check('Lego e2e основание 2×4 — 32×16×3,7, объём ≈1301,6',
+      l6.rc === 0 && la6 && la6.size.every((s, i) => Math.abs(s - [32, 16, 3.7][i]) < 0.01)
+      && Math.abs(la6.volume - 1301.6) < 15,
+      l6.rc === 0 ? `размеры ${la6.size.map(s => s.toFixed(2)).join('x')}, объём ${la6.volume.toFixed(1)}` : sp.extractErrorMessage(l6.log, l6.rc));
   } catch (e) {
     check('Lego: схема и e2e', false, String(e.message));
   }
