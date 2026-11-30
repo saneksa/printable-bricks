@@ -27,10 +27,20 @@
   <main class="layout">
     <!-- ЛЕВАЯ КОЛОНКА: форма -->
     <aside class="panel panel--shape">
-      <h2 class="block-title"><span class="step">1</span>Выберите форму</h2>
+      <h2 class="block-title" id="shape-title"><span class="step">1</span><span id="shape-title-text">Выберите форму</span></h2>
 
       <!-- БЛОКИ: пресеты, размер поля, инструменты рисования -->
       <div id="blocks-controls">
+        <!-- Lego: деталь или готовый набор -->
+        <div class="mode-toggle" id="lego-mode-toggle" hidden>
+          <button type="button" class="tab tab--active" id="lego-mode-piece">Деталь</button>
+          <button type="button" class="tab" id="lego-mode-sets">Наборы</button>
+        </div>
+        <!-- Lego: каталог наборов (заполняется в main.js) -->
+        <div class="lego-sets" id="lego-sets" hidden>
+          <p class="hint">Готовый комплект деталей. Скачайте STL и в слайсере разбейте его на части.</p>
+          <div class="set-list" id="set-list" aria-label="Наборы Lego"></div>
+        </div>
         <!-- Заполняется в main.js: по кнопке .preset на каждый пресет из js/presets.js -->
         <div class="presets" id="presets" aria-label="Готовые формы"></div>
 
@@ -157,12 +167,13 @@
         </div>
       </div>
       <p class="hint" id="hint-piece">Скачанный STL откройте в слайсере. Перед большой партией распечатайте тестовую деталь и проверьте посадку.</p>
+      <p class="hint" id="hint-sets" hidden>STL набора — это несколько деталей, расставленных в один слой. В слайсере разбейте его на части и разложите по столам.</p>
       <p class="hint" id="hint-layout" hidden>В слайсере разбейте STL на части (функция «разделить») и разложите по столам — детали сцепляются при сборке.</p>
     </section>
 
     <!-- ПРАВАЯ КОЛОНКА: параметры -->
     <aside class="panel panel--params">
-      <h2 class="block-title"><span class="step">2</span>Настройте</h2>
+      <h2 class="block-title" id="params-title"><span class="step">2</span><span id="params-title-text">Настройте</span></h2>
       <!-- Заполняется в main.js по схеме модели -->
       <div id="params"></div>
       <button type="button" class="button button--ghost" id="btn-reset-params">Сбросить настройки</button>

@@ -106,6 +106,23 @@ check('shapeCode: 1x4 для полосы 4×1, коды безопасны дл
 check('shapeLabel', grid.shapeLabel(grid.createGrid(4, 1, 1)) === '1×4' && grid.shapeLabel(cross) === '3×3, 5 ячеек' && grid.shapeLabel(grid.createGrid(2, 2, 0)) === 'пустая фигура');
 check('все пресеты — прямоугольные и непустые', PRESETS.every(p => { const g = p.grid(); return g.every(row => row.length === g[0].length) && grid.countCells(g) > 0; }));
 
+// ---------- наборы Lego ----------
+{
+  const ls = await imp('lego-sets.js');
+  const parts = new Set(['brick', 'plate', 'baseplate']);
+  check('наборы Lego: 6 наборов, детали корректны',
+    ls.LEGO_SETS.length === 6 && ls.LEGO_SETS.every(set => set.name && set.description
+      && set.items.length > 0
+      && set.items.every(item => parts.has(item.part) && item.w >= 1 && item.w <= 28
+        && item.h >= 1 && item.h <= 28 && item.count > 0 && item.count === Math.floor(item.count))
+      && ls.legoSetTotal(set) > 0));
+  check('наборы Lego: стартовый состав и подписи',
+    ls.LEGO_SETS[0].id === 'starter' && ls.legoSetTotal(ls.LEGO_SETS[0]) === 88
+    && ls.legoSetVariants(ls.LEGO_SETS[0]) === 7
+    && ls.legoSetItemLabel({ part: 'brick', w: 4, h: 2 }) === 'Кирпич 2×4'
+    && ls.legoSetItemLabel({ part: 'baseplate', w: 8, h: 8 }) === 'Основание 8×8');
+}
+
 // ---------- stl-utils ----------
 {
   const buf = new ArrayBuffer(84 + 12 * 50); const dv = new DataView(buf); dv.setUint32(80, 12, true);

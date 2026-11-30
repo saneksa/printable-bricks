@@ -5,10 +5,10 @@
 // для движка, имя файла, строка статуса, пресеты. Общая логика ниже не знает деталей
 // конкретной модели — добавление новой модели не требует её правки.
 import {
-  cloneGrid, trimGrid, countCells, gridWidth, gridHeight, rotateCW, mirrorX, mirrorY, resizeGrid,
+  cloneGrid, createGrid, trimGrid, countCells, gridWidth, gridHeight, rotateCW, mirrorX, mirrorY, resizeGrid,
 } from './js/grid.js';
 import { bakeScad, compatWarnings } from './js/scad-params.js';
-import { analyzeStl } from './js/stl-utils.js';
+import { analyzeStl, formatNumber, plaGrams } from './js/stl-utils.js';
 import { saveStl, saveText } from './js/download.js';
 import { RenderClient } from './js/render-client.js';
 import { Viewer } from './js/viewer.js';
@@ -22,6 +22,7 @@ import {
 import { createLayoutEditor } from './js/layout-editor.js';
 import { stlPreview } from './js/thumbs.js';
 import { createBlocksModel, createLegoModel, createRailwayModel } from './models.js';
+import { LEGO_SETS, legoSetTotal, legoSetVariants, legoSetItemLabel } from './js/lego-sets.js';
 import { mountBuildStamp } from './js/build-stamp.js';
 import blocksSource from './scad/MegaBloks_parametric.scad?raw';
 import legoSource from './scad/Lego_parametric.scad?raw';
@@ -114,6 +115,7 @@ if (!restoredFromLink) {
 // ---------- Объекты интерфейса ----------
 const client = new RenderClient();
 const dumpClient = new RenderClient(); // отдельный клиент для дампа раскладки: не отменяется рендерами деталей
+const setClient = new RenderClient(); // сборка наборов Lego: не отменяет рендер детали и раскладку
 const viewer = new Viewer($('view'));
 function layoutGetContext() {
   if (!models.railway) return null;
@@ -216,6 +218,11 @@ function renderNow() {
   const model = activeModel();
   if (!model) {
     setNotice('Скрипт железной дороги не загружен — выберите файл .scad в панели слева.');
+    return;
+  }
+  // В режиме наборов одиночную деталь не строим: средняя колонка показывает набор.
+  if (activeId === 'lego' && legoMode === 'sets') {
+    $('spinner').hidden = true;
     return;
   }
   const st = model.state;
@@ -439,12 +446,14 @@ function syncRailwayTypeSelect() {
 let layoutPreview = false;
 function applyMiddleColumn() {
   const layoutActive = activeId === 'railway' && railwayMode === 'layout';
+  const setsActive = activeId === 'lego' && legoMode === 'sets';
   const preview = layoutActive && layoutPreview;
   $('view').hidden = layoutActive && !preview;
   $('layout-view').hidden = !layoutActive || preview;
-  $('hint-piece').hidden = layoutActive;
+  $('hint-piece').hidden = layoutActive || setsActive;
+  $('hint-sets').hidden = !setsActive;
   $('hint-layout').hidden = !layoutActive;
-  $('export-actions').hidden = layoutActive;
+  $('export-actions').hidden = layoutActive || setsActive;
   $('btn-back-to-layout').hidden = !preview;
 }
 
@@ -483,23 +492,32 @@ function syncShapeControls() {
 function switchModel(id) {
   if (id !== 'railway' && !models[id]) return;
   activeId = id;
+  setBuildToken++; // отменить незавершённый предпросмотр набора
   const model = activeModel();
   for (const tabId of ['blocks', 'lego', 'railway']) {
     $(`tab-${tabId}`).classList.toggle('tab--active', id === tabId);
   }
   // Редактор сетки общий для всех сеточных моделей (Блоки, Lego)
   $('blocks-controls').hidden = !(model && model.needsGrid);
+  $('lego-mode-toggle').hidden = id !== 'lego';
   $('railway-controls').hidden = id !== 'railway';
   $('railway-upload').hidden = !!models.railway;
   $('railway-setup').hidden = !models.railway || railwayMode === 'layout';
   $('railway-layout').hidden = !models.railway || railwayMode !== 'layout';
   const layoutActive = id === 'railway' && railwayMode === 'layout';
   if (!layoutActive) layoutPreview = false;
+  applyLegoMode();
   applyMiddleColumn();
   viewer.setBodyColor(model && model.color);
   viewer.setGridVisible(usesGrid(model));
   if (model && model.needsGrid) viewer.setGridPitch(model.gridPitch);
   $('railway-mode-toggle').hidden = !models.railway;
+  if (id === 'lego' && legoMode === 'sets') {
+    renderSetCards();
+    renderSetDetails();
+    previewLegoSet(currentLegoSet());
+    return;
+  }
   renderPresets();
   buildPanel();
   if (layoutActive) {
@@ -523,6 +541,15 @@ function switchModel(id) {
 
 // ---------- Режимы вкладки ж/д ----------
 let railwayMode = 'piece'; // 'piece' | 'layout'
+
+// ---------- Режимы Lego: одна деталь или готовый набор ----------
+let legoMode = 'piece'; // 'piece' | 'sets'
+let selectedSetId = LEGO_SETS[0].id;
+let setBuildToken = 0; // отменяет устаревший предпросмотр набора
+const setStlCache = new Map(); // ключ (набор + параметры) → Promise<{merged, info, ...}>
+const SET_BED_WIDTH = 200; // виртуальный стол для раскладки деталей набора, мм
+const SET_MARGIN = 4;
+const SET_GAP = 4;
 
 function setRailwayMode(mode) {
   railwayMode = mode;
@@ -549,6 +576,248 @@ function setRailwayMode(mode) {
 }
 $('railway-mode-piece').addEventListener('click', () => setRailwayMode('piece'));
 $('railway-mode-layout').addEventListener('click', () => { switchModel('railway'); setRailwayMode('layout'); });
+
+// ---------- Lego: готовые наборы ----------
+function currentLegoSet() {
+  return LEGO_SETS.find(set => set.id === selectedSetId) || LEGO_SETS[0];
+}
+
+function setSetProgress(text) {
+  const el = $('set-progress');
+  if (el) el.textContent = text || '';
+}
+
+function renderSetCards() {
+  const box = $('set-list');
+  box.replaceChildren();
+  for (const set of LEGO_SETS) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'set-card' + (set.id === selectedSetId ? ' set-card--active' : '');
+    card.title = set.description;
+    const name = document.createElement('span');
+    name.className = 'set-card__name';
+    name.textContent = set.name;
+    const meta = document.createElement('span');
+    meta.className = 'set-card__meta';
+    meta.textContent = `${legoSetTotal(set)} деталей · ${legoSetVariants(set)} видов`;
+    card.append(name, meta);
+    card.addEventListener('click', () => selectLegoSet(set.id));
+    box.append(card);
+  }
+}
+
+function renderSetDetails() {
+  const set = currentLegoSet();
+  const box = $('params');
+  box.replaceChildren();
+  panel = null;
+  if (!set) {
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = 'Выберите набор слева.';
+    box.append(hint);
+    return;
+  }
+  const title = document.createElement('h3');
+  title.className = 'set-title';
+  title.textContent = set.name;
+  const desc = document.createElement('p');
+  desc.className = 'set-desc';
+  desc.textContent = set.description;
+  const list = document.createElement('ul');
+  list.className = 'set-items';
+  for (const item of set.items) {
+    const row = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = legoSetItemLabel(item);
+    const count = document.createElement('span');
+    count.textContent = `${item.count} шт.`;
+    row.append(label, count);
+    list.append(row);
+  }
+  const total = document.createElement('p');
+  total.className = 'set-total';
+  total.textContent = `Всего: ${legoSetTotal(set)} деталей, ${legoSetVariants(set)} видов`;
+  const actions = document.createElement('div');
+  actions.className = 'set-actions';
+  const download = document.createElement('button');
+  download.type = 'button';
+  download.className = 'button button--primary';
+  download.textContent = 'Скачать STL набора';
+  download.addEventListener('click', () => downloadLegoSet(set, download));
+  const listButton = document.createElement('button');
+  listButton.type = 'button';
+  listButton.className = 'button';
+  listButton.textContent = 'Список деталей';
+  listButton.addEventListener('click', () => downloadSetList(set));
+  actions.append(download, listButton);
+  const progress = document.createElement('p');
+  progress.id = 'set-progress';
+  progress.className = 'set-progress';
+  const fit = document.createElement('p');
+  fit.className = 'hint';
+  fit.textContent = 'Посадка берётся из настроек детали: шипы, трубки, стержень.';
+  box.append(title, desc, list, total, actions, progress, fit);
+}
+
+function buildSetStl(set, onProgress) {
+  const lego = models.lego;
+  if (!lego) return Promise.reject(new Error('Модель Lego не загружена'));
+  const cacheKey = `${set.id}|${JSON.stringify(lego.state.params)}`;
+  if (setStlCache.has(cacheKey)) return setStlCache.get(cacheKey);
+  const promise = (async () => {
+    const baseParams = { ...lego.state.params };
+    // Один рендер на каждый уникальный тип/размер: копии только расставляются.
+    const unique = new Map();
+    for (const item of set.items) unique.set(`${item.part}|${item.w}x${item.h}`, item);
+    const variants = new Map();
+    let done = 0;
+    for (const [key, item] of unique) {
+      if (onProgress) onProgress(`Строю детали набора: ${done + 1} из ${unique.size}…`);
+      const grid = createGrid(item.w, item.h, 1);
+      const defs = lego.defs({ params: { ...baseParams, part: item.part } }, grid);
+      variants.set(key, await renderOnce(lego.source, defs, setClient));
+      done++;
+    }
+    // Раскладка «полками» на виртуальном столе: детали не пересекаются,
+    // а слайсер потом разобьёт STL на отдельные тела.
+    const buffers = [];
+    const placements = [];
+    let x = SET_MARGIN;
+    let y = SET_MARGIN;
+    let rowHeight = 0;
+    for (const item of set.items) {
+      const stl = variants.get(`${item.part}|${item.w}x${item.h}`);
+      const w = item.w * 8;
+      const h = item.h * 8;
+      for (let i = 0; i < item.count; i++) {
+        if (x + w > SET_BED_WIDTH - SET_MARGIN) {
+          x = SET_MARGIN;
+          y += rowHeight + SET_GAP;
+          rowHeight = 0;
+        }
+        buffers.push(stl);
+        placements.push({ x, y, angle: 0 });
+        x += w + SET_GAP;
+        rowHeight = Math.max(rowHeight, h);
+      }
+    }
+    const merged = mergeStl(buffers, placements);
+    return { merged, info: analyzeStl(merged), parts: legoSetTotal(set), variants: unique.size };
+  })();
+  setStlCache.set(cacheKey, promise);
+  promise.catch(() => setStlCache.delete(cacheKey));
+  if (setStlCache.size > 6) {
+    for (const key of setStlCache.keys()) {
+      if (key !== cacheKey) { setStlCache.delete(key); break; }
+    }
+  }
+  return promise;
+}
+
+function showSetPreview(set, data) {
+  viewer.userMoved = false;
+  viewer.setModel(data.merged);
+  const size = data.info.size.map(v => formatNumber(v)).join(' × ');
+  setStatus(`<b>Набор «${set.name}»</b> · ${data.parts} деталей · ${data.variants} видов · `
+    + `${size} мм · объём ${formatNumber(data.info.volume / 1000, 2)} см³ · ≈ ${formatNumber(plaGrams(data.info.volume), 0)} г PLA`);
+  setSetProgress('');
+}
+
+async function previewLegoSet(set) {
+  const token = ++setBuildToken;
+  setSetProgress('Строю набор…');
+  try {
+    const data = await buildSetStl(set, text => {
+      if (token === setBuildToken) setSetProgress(text);
+    });
+    if (token !== setBuildToken || activeId !== 'lego' || legoMode !== 'sets') return;
+    showSetPreview(set, data);
+  } catch (error) {
+    if (token === setBuildToken) setSetProgress(`Не удалось построить набор: ${error.message}`);
+  }
+}
+
+async function downloadLegoSet(set, button) {
+  if (!set) return;
+  button.disabled = true;
+  setSetProgress('Строю набор…');
+  try {
+    const data = await buildSetStl(set, setSetProgress);
+    saveStl(data.merged, `Lego_set_${set.id}_${data.parts}дет.stl`);
+    if (activeId === 'lego' && legoMode === 'sets') showSetPreview(set, data);
+    setSetProgress('STL набора скачан. В слайсере разбейте его на части.');
+  } catch (error) {
+    setSetProgress(`Не удалось построить набор: ${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function downloadSetList(set) {
+  const lines = [
+    `Lego-набор «${set.name}»: всего ${legoSetTotal(set)} деталей, ${legoSetVariants(set)} видов`,
+    set.description,
+    '',
+    ...set.items.map(item => `${legoSetItemLabel(item)} — ${item.count} шт.`),
+    '',
+    'Скачайте STL набора и в слайсере разбейте его на отдельные части.',
+  ];
+  saveText(lines.join('\n'), `Lego_set_${set.id}.txt`);
+}
+
+function selectLegoSet(id) {
+  selectedSetId = id;
+  renderSetCards();
+  renderSetDetails();
+  setBuildToken++;
+  previewLegoSet(currentLegoSet());
+}
+
+function applyLegoMode() {
+  const model = activeModel();
+  const isLego = !!model && model.id === 'lego';
+  const sets = isLego && legoMode === 'sets';
+  $('lego-mode-toggle').hidden = !isLego;
+  $('lego-mode-piece').classList.toggle('tab--active', !sets);
+  $('lego-mode-sets').classList.toggle('tab--active', sets);
+  $('lego-sets').hidden = !sets;
+  $('btn-share').hidden = sets;
+  $('btn-reset-params').hidden = sets;
+  $('params-title-text').textContent = sets ? 'Состав набора' : 'Настройте';
+  $('shape-title-text').textContent = sets ? 'Выберите набор' : 'Выберите форму';
+  if (sets) {
+    for (const id of ['presets', 'grid-size', 'shape-tools', 'shape-editor', 'shape-buttons', 'shape-hint', 'part-hint']) {
+      $(id).hidden = true;
+    }
+  }
+  applyMiddleColumn();
+}
+
+function setLegoMode(mode) {
+  if (activeId !== 'lego' || legoMode === mode) return;
+  legoMode = mode;
+  applyLegoMode();
+  if (mode === 'sets') {
+    renderSetCards();
+    renderSetDetails();
+    previewLegoSet(currentLegoSet());
+  } else {
+    setBuildToken++;
+    setSetProgress('');
+    syncFieldSize();
+    syncShapeControls();
+    editor.refresh();
+    renderPresets();
+    buildPanel();
+    refitPending = true;
+    changed();
+  }
+}
+
+$('lego-mode-piece').addEventListener('click', () => setLegoMode('piece'));
+$('lego-mode-sets').addEventListener('click', () => setLegoMode('sets'));
 
 // ---------- Схема дороги: состояние ----------
 const layout = { pieces: [], selectedId: null, nextId: 1, undoStack: [] };
@@ -1331,6 +1600,7 @@ $('btn-reset-all').addEventListener('click', () => {
   const model = activeModel();
   if (!model) return;
   if (!window.confirm('Вернуть форму и настройки к исходным? Текущая фигура будет потеряна.')) return;
+  if (activeId === 'lego' && legoMode === 'sets') setLegoMode('piece');
   model.state = model.initialState();
   model.enforcePart?.(model.state);
   buildPanel();

@@ -277,6 +277,26 @@ input[type="number"] {
 .layout-progress { padding: 6px 10px; font-size: 13px; color: var(--accent-dark); background: var(--accent-soft); border-radius: 8px; margin: 6px 10px; }
 .panel--view.layout-active .view, .panel--view.layout-active .hint#hint-piece { display: none; }
 
+/* ---------- Наборы Lego ---------- */
+.lego-sets { display: grid; gap: 8px; }
+.set-list { display: grid; gap: 8px; }
+.set-card {
+  display: block; width: 100%; padding: 10px 12px; text-align: left; font: inherit;
+  border: 1px solid var(--line); border-radius: 10px; background: #fff; cursor: pointer;
+}
+.set-card:hover { border-color: var(--accent); }
+.set-card--active { border-color: var(--accent); background: var(--accent-soft); }
+.set-card__name { display: block; font-weight: 600; font-size: 14px; }
+.set-card__meta { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.set-title { margin: 0 0 4px; font-size: 16px; }
+.set-desc { margin: 4px 0 8px; font-size: 13px; line-height: 1.4; color: var(--muted); }
+.set-items { display: grid; gap: 4px; margin: 0 0 10px; padding: 0; list-style: none; }
+.set-items li { display: flex; justify-content: space-between; gap: 10px; padding-bottom: 3px; font-size: 13px; border-bottom: 1px dotted var(--line); }
+.set-total { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.set-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.set-progress { min-height: 16px; margin: 8px 0 0; font-size: 12px; color: var(--accent-dark); }
+.set-progress:empty { display: none; }
+
 /* ---------- Время сборки сайта ---------- */
 /* Плашку добавляет src/js/build-stamp.js; время подставляет Vite при сборке. */
 .build-stamp {
