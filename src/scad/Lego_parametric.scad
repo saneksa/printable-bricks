@@ -14,6 +14,9 @@ wall = 1.6;
 roof = 1.6;
 // Суммарное уменьшение ширины и длины относительно сетки, мм.
 body_clearance = 0.0;
+// Для деталей шириной в одну ячейку (1×1, 1×N): дополнительная толщина
+// внутренней стенки, чтобы они крепче держались. 0 — как раньше.
+narrow_wall_extra = 0.1;
 
 /* [Шипы] */
 stud_diameter = 5.1;
@@ -27,7 +30,8 @@ stud_diameter_reduction = 0.0;
 // На самую малость меньше прежних 6,52 мм: меньше зажимают шипы.
 tube_outer_diameter = 6.44;
 tube_inner_diameter = 4.8;
-rod_diameter = 3.2;
+// Чуть толще прежних 3,2 мм: узкие детали 1×N не отваливаются.
+rod_diameter = 3.3;
 
 /* [Качество] */
 facets = 96; // [24:12:192]
@@ -48,12 +52,17 @@ eps = 0.02;
 nx = use_cell_map ? len(cell_map[0]) : cells_x;
 ny = use_cell_map ? len(cell_map) : cells_y;
 effective_stud_diameter = stud_diameter - stud_diameter_reduction;
+// Узкие детали (1×1 и полосы 1×N) не имеют трубок — им нужна более толстая
+// внутренняя стенка, иначе они держатся только на трении кромок.
+narrow = nx == 1 || ny == 1;
+inner_wall = wall + (narrow ? narrow_wall_extra : 0);
 
 assert(cells_x >= 1 && cells_y >= 1 && cells_x == floor(cells_x) && cells_y == floor(cells_y), "Размеры блока должны быть целыми и не меньше 1");
 assert(!use_cell_map || (len(cell_map) > 0 && len(cell_map[0]) > 0 && min([for (row = cell_map) len(row) == len(cell_map[0]) ? 1 : 0]) == 1), "Маска должна быть непустой и прямоугольной");
 assert(!use_cell_map || min([for (row = cell_map, v = row) (v == 0 || v == 1 || v == 2) ? 1 : 0]) == 1, "В маске допустимы только 0, 1 и 2");
 assert(!use_cell_map || max([for (row = cell_map, v = row) v]) > 0, "Маска не содержит ячеек");
 assert(pitch > 0 && body_height > 0 && wall > 0 && roof > 0 && roof < body_height, "Проверьте размеры корпуса и крышу");
+assert(narrow_wall_extra >= 0 && 2*(wall+narrow_wall_extra) + body_clearance < pitch, "Усиление стенки не помещается в ячейку");
 assert(body_clearance >= 0 && 2*wall + body_clearance < pitch, "Стенки или зазор слишком велики для ячейки");
 assert(stud_diameter_reduction >= 0 && effective_stud_diameter > 0 && effective_stud_diameter < pitch - body_clearance && stud_height > 0, "Проверьте размеры шипа");
 assert(tube_inner_diameter > 0 && tube_outer_diameter > tube_inner_diameter && tube_outer_diameter < pitch, "Проверьте диаметры трубки");
@@ -79,7 +88,7 @@ module shell() {
         linear_extrude(height=body_height) footprint();
         translate([0, 0, -eps])
             linear_extrude(height=body_height-roof+eps)
-                offset(delta=-wall) footprint();
+                offset(delta=-inner_wall) footprint();
     }
 }
 

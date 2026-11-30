@@ -252,6 +252,9 @@ const LEGO_PARAM_SCHEMA = [
   { key: 'stud_height', label: 'Длина шипа', unit: 'мм', group: 'fit',
     min: 0.8, max: 3, step: 0.05,
     help: 'Высота шипа над корпусом. Чуть длиннее — глубже входит в нижнюю деталь и держит сильнее.' },
+  { key: 'narrow_wall_extra', label: 'Усиление стенки у узких деталей', unit: 'мм', group: 'fit',
+    min: 0, max: 0.4, step: 0.05,
+    help: 'Дополнительная толщина внутренней стенки у деталей 1×1 и 1×N. Больше — крепче держатся, но труднее надеваются.' },
   { key: 'body_height', label: 'Высота корпуса', unit: 'мм', group: 'size',
     min: 4, max: 24, step: 0.1,
     help: 'Высота стенок кирпичика без шипов.' },
@@ -272,7 +275,7 @@ const LEGO_PARAM_SCHEMA = [
     help: 'Отверстие трубки под шип перевёрнутой детали.' },
   { key: 'rod_diameter', label: '⌀ стержня', unit: 'мм', group: 'mount', compat: true,
     min: 1, max: 5, step: 0.01,
-    help: 'Сплошной стержень в коридоре шириной в одну ячейку.' },
+    help: 'Сплошной стержень в коридоре шириной в одну ячейку. Толще — крепче держатся узкие детали 1×N.' },
   { key: 'facets', label: 'Сегментов на окружность', group: 'quality',
     min: 24, max: 192, step: 12,
     help: 'Больше сегментов — глаже шипы и трубки, но медленнее построение.' },
@@ -302,14 +305,15 @@ export function createLegoModel(source) {
       .filter(p => p.compat && params[p.key] !== defs[p.key])
       .map(p => `Изменён параметр «${p.label}»: посадка может отличаться от заводских деталей LEGO.`),
   });
-  // Миграция сохранений: в старой версии наружный диаметр трубки был 6,52 мм.
-  // Если пользователь его не менял, подставляем новый 6,44 — иначе правка скрипта
-  // не подействует на уже сохранённые кирпичики.
+  // Миграция сохранений: в старой версии наружный диаметр трубки был 6,52 мм,
+  // а стержень узких деталей — 3,2 мм. Если пользователь их не менял, подставляем
+  // новые значения — иначе правка скрипта не подействует на сохранённые кирпичики.
   const baseValidateState = model.validateState;
   model.validateState = raw => {
     const state = baseValidateState(raw);
-    if (state && raw && raw.params && raw.params.tube_outer_diameter === 6.52) {
-      state.params.tube_outer_diameter = defaults.tube_outer_diameter;
+    if (state && raw && raw.params) {
+      if (raw.params.tube_outer_diameter === 6.52) state.params.tube_outer_diameter = defaults.tube_outer_diameter;
+      if (raw.params.rod_diameter === 3.2) state.params.rod_diameter = defaults.rod_diameter;
     }
     return state;
   };
