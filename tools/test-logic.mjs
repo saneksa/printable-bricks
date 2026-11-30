@@ -132,11 +132,28 @@ check('все пресеты — прямоугольные и непустые'
         || step.x < 0 || step.y < 0 || step.z < 0) return false;
       used.set(sizeKey(step), (used.get(sizeKey(step)) || 0) + 1);
     }
-    for (const [key, count] of used) if ((inventory.get(key) || 0) < count) return false;
+    for (const [key, count] of inventory) if ((used.get(key) || 0) !== count) return false;
+    for (const key of used.keys()) if (!inventory.has(key)) return false;
+    return set.assembly.length === ls.legoSetTotal(set);
+  };
+  check('наборы Lego: сборка есть у домика и машинки и использует весь состав',
+    assemblySets.map(set => set.id).join(',') === 'house,car' && assemblySets.every(assemblyFits));
+  const bodyHeight = { brick: 9.6, plate: 3.2, baseplate: 2.0 };
+  const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const assemblySupported = set => {
+    const placed = [];
+    for (const step of set.assembly) {
+      if (bodyHeight[step.part] === undefined) return false;
+      if (step.z > 0) {
+        const supported = placed.some(prev => Math.abs(prev.z + bodyHeight[prev.part] - step.z) < 0.01 && overlaps(prev, step));
+        if (!supported) return false; // деталь висит в воздухе
+      }
+      if (placed.some(prev => Math.abs(prev.z - step.z) < 0.01 && overlaps(prev, step))) return false;
+      placed.push(step);
+    }
     return true;
   };
-  check('наборы Lego: пошаговая сборка есть у домика и машинки и не превышает состав',
-    assemblySets.map(set => set.id).join(',') === 'house,car' && assemblySets.every(assemblyFits));
+  check('наборы Lego: в сборке нет пересечений и висящих деталей', assemblySets.every(assemblySupported));
 }
 
 // ---------- stl-utils ----------

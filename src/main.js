@@ -644,6 +644,12 @@ function renderSetDetails() {
   const total = document.createElement('p');
   total.className = 'set-total';
   total.textContent = `Всего: ${legoSetTotal(set)} деталей, ${legoSetVariants(set)} видов`;
+  const demo = document.createElement('p');
+  demo.className = 'hint';
+  demo.hidden = !legoSetHasAssembly(set);
+  if (legoSetHasAssembly(set)) {
+    demo.textContent = `Сборка использует все ${legoSetTotal(set)} деталей набора.`;
+  }
   const actions = document.createElement('div');
   actions.className = 'set-actions';
   const download = document.createElement('button');
@@ -656,6 +662,9 @@ function renderSetDetails() {
   assemblyButton.className = 'button';
   assemblyButton.textContent = 'Показать сборку';
   assemblyButton.hidden = !legoSetHasAssembly(set);
+  if (!assemblyButton.hidden) {
+    assemblyButton.title = `Сборка: все ${legoSetTotal(set)} деталей набора`;
+  }
   assemblyButton.addEventListener('click', () => startAssembly(set, assemblyButton));
   const listButton = document.createElement('button');
   listButton.type = 'button';
@@ -669,7 +678,7 @@ function renderSetDetails() {
   const fit = document.createElement('p');
   fit.className = 'hint';
   fit.textContent = 'Посадка берётся из настроек детали: шипы, трубки, стержень.';
-  box.append(title, desc, list, total, actions, progress, fit);
+  box.append(title, desc, list, total, demo, actions, progress, fit);
 }
 
 function buildSetStl(set, onProgress) {
@@ -844,14 +853,16 @@ async function startAssembly(set, button) {
     if (token !== assemblyToken || activeId !== 'lego' || legoMode !== 'sets') return;
     viewer.setAssembly(data.instances);
     viewer.revealAssemblyStep(0);
-    setStatus(`<b>Сборка «${set.name}»</b> · ${data.steps} деталей`);
+    const total = legoSetTotal(set);
+    setStatus(`<b>Сборка «${set.name}»</b> · все ${total} деталей`);
     let step = 1;
-    setSetProgress(`Сборка «${set.name}»: 1 из ${data.steps}`);
+    setSetProgress(`Сборка «${set.name}»: 1 из ${total}`);
     if (data.steps <= 1) {
-      setSetProgress(`Сборка «${set.name}»: готово`);
+      setSetProgress(`Сборка «${set.name}»: готово — все ${total} деталей`);
       $('btn-view-skeleton').disabled = false;
       return;
     }
+    const interval = data.steps > 60 ? 90 : 240;
     assemblyTimer = setInterval(() => {
       if (token !== assemblyToken) {
         clearInterval(assemblyTimer);
@@ -861,14 +872,14 @@ async function startAssembly(set, button) {
       if (step >= data.steps) {
         clearInterval(assemblyTimer);
         assemblyTimer = null;
-        setSetProgress(`Сборка «${set.name}»: готово — ${data.steps} деталей`);
+        setSetProgress(`Сборка «${set.name}»: готово — все ${total} деталей`);
         $('btn-view-skeleton').disabled = false;
         return;
       }
       viewer.revealAssemblyStep(step);
       step++;
-      setSetProgress(`Сборка «${set.name}»: ${step} из ${data.steps}`);
-    }, 240);
+      setSetProgress(`Сборка «${set.name}»: ${step} из ${total}`);
+    }, interval);
   } catch (error) {
     if (token === assemblyToken) setSetProgress(`Не удалось собрать: ${error.message}`);
     $('btn-view-skeleton').disabled = false;
