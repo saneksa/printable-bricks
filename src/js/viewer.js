@@ -77,18 +77,23 @@ export class Viewer {
         this.grid.visible = gridWanted;
         this.needsRender = true;
       }
-      // Появление деталей при пошаговой сборке: короткий «вырост» из точки.
+      // Появление деталей при пошаговой сборке: кубик «прилетает» на место.
       if (this.assemblyMeshes.length) {
         const now = performance.now();
         let animating = false;
         for (const mesh of this.assemblyMeshes) {
-          if (!mesh.userData.growAt) continue;
-          const t = Math.min(1, (now - mesh.userData.growAt) / 220);
-          const s = 0.01 + 0.99 * (t * t * (3 - 2 * t));
-          mesh.scale.setScalar(s);
+          const fly = mesh.userData.fly;
+          if (!fly) continue;
+          const t = Math.min(1, (now - fly.start) / fly.duration);
+          const e = 1 - (1 - t) * (1 - t) * (1 - t); // плавное торможение
+          mesh.position.lerpVectors(fly.from, fly.to, e);
+          mesh.rotation.set(fly.rotX * (1 - e), fly.rotY * (1 - e), fly.rotZ * (1 - e));
+          mesh.scale.setScalar(0.9 + 0.1 * e);
           if (t >= 1) {
+            mesh.position.copy(fly.to);
+            mesh.rotation.set(0, 0, 0);
             mesh.scale.setScalar(1);
-            mesh.userData.growAt = 0;
+            mesh.userData.fly = null;
           } else {
             animating = true;
           }
@@ -132,6 +137,7 @@ export class Viewer {
       const mesh = new THREE.Mesh(geometry, this.material);
       // STL: модель Z вверх; после поворота X→X, Y→−Z, Z→Y.
       mesh.position.set(inst.x, inst.z, -inst.y);
+      mesh.userData.target = mesh.position.clone();
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.visible = false;
@@ -165,16 +171,47 @@ export class Viewer {
     this.needsRender = true;
   }
 
-  // Показать все детали с шагом <= step; новые появляются с анимацией.
+  // Показать все детали с шагом <= step; новые «прилетают» из-за пределов модели.
   revealAssemblyStep(step) {
+    const reduced = typeof window !== 'undefined' && window.matchMedia
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let changed = false;
-    for (const mesh of this.assemblyMeshes) {
-      if (mesh.userData.step > step || mesh.visible) continue;
+    this.assemblyMeshes.forEach((mesh, index) => {
+      if (mesh.userData.step > step || mesh.visible) return;
+      const to = (mesh.userData.target || mesh.position).clone();
       mesh.visible = true;
-      mesh.scale.setScalar(0.01);
-      mesh.userData.growAt = performance.now();
+      if (reduced) {
+        mesh.position.copy(to);
+        mesh.rotation.set(0, 0, 0);
+        mesh.scale.setScalar(1);
+        changed = true;
+        return;
+      }
+      // Детерминированный разлёт: каждая деталь летит со своей стороны и высоты.
+      const seed = (mesh.userData.step * 53 + index * 29) % 97;
+      const angle = (seed / 97) * Math.PI * 2;
+      const radius = 45 + (seed % 45);
+      const from = new THREE.Vector3(
+        to.x + Math.cos(angle) * radius,
+        to.y + 90 + (seed % 70),
+        to.z + Math.sin(angle) * radius,
+      );
+      const rotX = (seed % 2 ? 1 : -1) * 0.22;
+      const rotY = ((seed % 5) - 2) * 0.28;
+      mesh.position.copy(from);
+      mesh.rotation.set(rotX, rotY, 0);
+      mesh.scale.setScalar(0.9);
+      mesh.userData.fly = {
+        from,
+        to,
+        start: performance.now(),
+        duration: 380 + (seed % 140),
+        rotX,
+        rotY,
+        rotZ: 0,
+      };
       changed = true;
-    }
+    });
     if (changed) this.needsRender = true;
   }
 
