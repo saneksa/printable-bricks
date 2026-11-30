@@ -22,6 +22,7 @@ import {
 import { createLayoutEditor } from './js/layout-editor.js';
 import { stlPreview } from './js/thumbs.js';
 import { createBlocksModel, createLegoModel, createRailwayModel } from './models.js';
+import { mountBuildStamp } from './js/build-stamp.js';
 import blocksSource from './scad/MegaBloks_parametric.scad?raw';
 import legoSource from './scad/Lego_parametric.scad?raw';
 import './styles.css';
@@ -1390,6 +1391,7 @@ $('btn-share').addEventListener('click', async () => {
 });
 
 // ---------- Запуск ----------
+mountBuildStamp(); // время подставлено Vite при сборке
 layoutLoad();
 loadThumbCache(models.railway); // превью деталей из прошлой сессии
 syncFieldSize();

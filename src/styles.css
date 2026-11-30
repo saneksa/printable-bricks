@@ -276,3 +276,16 @@ input[type="number"] {
 #layout-canvas { flex: 1; min-height: 0; width: 100%; border-radius: 8px; touch-action: none; cursor: grab; background: #f4f6f9; }
 .layout-progress { padding: 6px 10px; font-size: 13px; color: var(--accent-dark); background: var(--accent-soft); border-radius: 8px; margin: 6px 10px; }
 .panel--view.layout-active .view, .panel--view.layout-active .hint#hint-piece { display: none; }
+
+/* ---------- Время сборки сайта ---------- */
+/* Плашку добавляет src/js/build-stamp.js; время подставляет Vite при сборке. */
+.build-stamp {
+  position: fixed; right: 10px; bottom: 8px; z-index: 20;
+  padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9); box-shadow: var(--shadow);
+  color: var(--muted); font-size: 11px; line-height: 1.5; white-space: nowrap;
+  font-variant-numeric: tabular-nums; pointer-events: none; user-select: none;
+}
+@media print {
+  .build-stamp { display: none; }
+}

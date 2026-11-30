@@ -48,7 +48,7 @@ yarn          # установить зависимости
 yarn start    # dev-сервер Vite → http://localhost:5173/
 yarn build    # production-сборка в dist/
 yarn preview  # локальный просмотр собранной версии
-yarn test     # автотест логики (94 проверки, включая прогон движка)
+yarn test     # автотест логики (95 проверок, включая прогон движка)
 ```
 
 ## Как это устроено
@@ -64,6 +64,9 @@ src/scad/                   параметрический скрипт моде
 public/vendor/openscad/     движок OpenSCAD WASM (openscad.js + openscad.wasm), не бандлится
 tools/                      автотест (Node) и утилита проверки STL-файлов (Python)
 ```
+
+Время сборки сайта подставляет Vite при `yarn build` (см. `define` в `vite.config.js`), а плашку
+в правом нижнем углу рисует `src/js/build-stamp.js`. Вручную дату обновлять не нужно.
 
 Ключевые факты о движке:
 
