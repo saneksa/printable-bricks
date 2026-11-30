@@ -69,7 +69,8 @@ function makeGridModel(config) {
 
     // Строка статуса: имя фигуры, ячейки, габариты, объём, масса, время построения
     statusHtml(state, grid, info, totalMs) {
-      return `<b>${shapeLabel(grid)}</b> · ячеек: ${countCells(grid)} · `
+      const prefix = config.namePrefix ? config.namePrefix(state) : '';
+      return `<b>${prefix}${shapeLabel(grid)}</b> · ячеек: ${countCells(grid)} · `
         + `${info.size.map(v => formatNumber(v)).join(' × ')} мм · `
         + `объём ${formatNumber(info.volume / 1000, 2)} см³ · ≈ ${formatNumber(plaGrams(info.volume), 0)} г PLA · `
         + `построено за ${formatNumber(totalMs / 1000, 2)} с`;
@@ -282,29 +283,49 @@ const LEGO_PARAM_SCHEMA = [
 ];
 
 const LEGO_GROUPS = {
-  order: ['fit', 'size', 'mount', 'quality'],
-  labels: { fit: 'Посадка', size: 'Размеры', mount: 'Нижнее крепление', quality: 'Качество' },
+  order: ['form', 'fit', 'size', 'mount', 'quality'],
+  labels: { form: 'Что строить', fit: 'Посадка', size: 'Размеры', mount: 'Нижнее крепление', quality: 'Качество' },
 };
 
 export function createLegoModel(source) {
-  const scalarKeys = LEGO_PARAM_SCHEMA.map(p => p.key);
-  const defaults = parseScadDefaultsFor(source, scalarKeys);
+  const partOptions = parseScadSelect(source, 'part') || [
+    { value: 'brick', label: 'Кирпич' },
+    { value: 'plate', label: 'Пластина' },
+  ];
+  const schema = [
+    { key: 'part', kind: 'select', label: 'Что строить', group: 'form', options: partOptions,
+      help: 'Кирпич — обычная деталь высотой 9,6 мм. Пластина — тонкая, 3,2 мм: удобна для перекрытий, полов и точной высоты.' },
+    ...LEGO_PARAM_SCHEMA,
+  ];
+  const numericKeys = LEGO_PARAM_SCHEMA.map(p => p.key);
+  const defaults = parseScadDefaultsFor(source, ['part', ...numericKeys], numericKeys);
   const model = makeGridModel({
     id: 'lego',
     tabLabel: 'Lego',
     source,
     storageKey: 'printable-bricks-lego-v1',
-    schema: LEGO_PARAM_SCHEMA,
+    schema,
     groups: LEGO_GROUPS,
     defaults,
-    scalarKeys,
+    scalarKeys: ['part', ...numericKeys],
     filePrefix: 'Lego_',
     gridPitch: 8,
     color: '#f2cd37', // классический жёлтый
+    namePrefix: state => String(state.params.part) === 'plate' ? 'Пластина ' : '',
     compat: (params, defs) => LEGO_PARAM_SCHEMA
-      .filter(p => p.compat && params[p.key] !== defs[p.key])
+      .filter(p => p.compat && params[p.key] !== defs[p.key]
+        && !(String(params.part) === 'plate' && (p.key === 'body_height' || p.key === 'roof')))
       .map(p => `Изменён параметр «${p.label}»: посадка может отличаться от заводских деталей LEGO.`),
   });
+  // У пластины высота и крыша фиксированы в скрипте (3,2 и 1,0 мм), ползунки
+  // кирпича к ней не относятся — в панели их не показываем.
+  model.schemaFor = state => String(state.params.part) === 'plate'
+    ? schema.filter(p => p.key !== 'body_height' && p.key !== 'roof')
+    : schema;
+  const baseCode = model.code;
+  model.code = (state, grid) => String(state.params.part) === 'plate'
+    ? `Lego_plate_${shapeCode(grid)}`
+    : baseCode(state, grid);
   // Миграция сохранений: в старой версии наружный диаметр трубки был 6,52 мм,
   // а стержень узких деталей — 3,2 мм. Если пользователь их не менял, подставляем
   // новые значения — иначе правка скрипта не подействует на сохранённые кирпичики.

@@ -6,6 +6,8 @@ cells_x = 2; // [1:20]
 cells_y = 4; // [1:20]
 // false: прямоугольник; true: использовать cell_map ниже.
 use_cell_map = false;
+// Что строить: обычный кирпич или тонкая пластина.
+part = "brick"; // [brick:Кирпич 9,6 мм,plate:Пластина 3,2 мм]
 
 /* [Корпус] */
 pitch = 8.0;
@@ -52,16 +54,23 @@ eps = 0.02;
 nx = use_cell_map ? len(cell_map[0]) : cells_x;
 ny = use_cell_map ? len(cell_map) : cells_y;
 effective_stud_diameter = stud_diameter - stud_diameter_reduction;
+// Пластина — тот же кирпич, но корпус 3,2 мм и крыша 1,0 мм: глубина полости
+// 2,2 мм, шип 1,7 мм входит полностью. Кирпич использует body_height и roof.
+is_plate = part == "plate";
+effective_body_height = is_plate ? 3.2 : body_height;
+effective_roof = is_plate ? 1.0 : roof;
 // Узкие детали (1×1 и полосы 1×N) не имеют трубок — им нужна более толстая
 // внутренняя стенка, иначе они держатся только на трении кромок.
 narrow = nx == 1 || ny == 1;
 inner_wall = wall + (narrow ? narrow_wall_extra : 0);
 
 assert(cells_x >= 1 && cells_y >= 1 && cells_x == floor(cells_x) && cells_y == floor(cells_y), "Размеры блока должны быть целыми и не меньше 1");
+assert(part == "brick" || part == "plate", "Неизвестный тип детали: brick или plate");
 assert(!use_cell_map || (len(cell_map) > 0 && len(cell_map[0]) > 0 && min([for (row = cell_map) len(row) == len(cell_map[0]) ? 1 : 0]) == 1), "Маска должна быть непустой и прямоугольной");
 assert(!use_cell_map || min([for (row = cell_map, v = row) (v == 0 || v == 1 || v == 2) ? 1 : 0]) == 1, "В маске допустимы только 0, 1 и 2");
 assert(!use_cell_map || max([for (row = cell_map, v = row) v]) > 0, "Маска не содержит ячеек");
 assert(pitch > 0 && body_height > 0 && wall > 0 && roof > 0 && roof < body_height, "Проверьте размеры корпуса и крышу");
+assert(effective_body_height > 0 && effective_roof > 0 && effective_roof < effective_body_height, "Проверьте высоту детали и крышу");
 assert(narrow_wall_extra >= 0 && 2*(wall+narrow_wall_extra) + body_clearance < pitch, "Усиление стенки не помещается в ячейку");
 assert(body_clearance >= 0 && 2*wall + body_clearance < pitch, "Стенки или зазор слишком велики для ячейки");
 assert(stud_diameter_reduction >= 0 && effective_stud_diameter > 0 && effective_stud_diameter < pitch - body_clearance && stud_height > 0, "Проверьте размеры шипа");
@@ -85,18 +94,18 @@ module footprint() {
 
 module shell() {
     difference() {
-        linear_extrude(height=body_height) footprint();
+        linear_extrude(height=effective_body_height) footprint();
         translate([0, 0, -eps])
-            linear_extrude(height=body_height-roof+eps)
+            linear_extrude(height=effective_body_height-effective_roof+eps)
                 offset(delta=-inner_wall) footprint();
     }
 }
 
 module tube() {
     difference() {
-        cylinder(d=tube_outer_diameter, h=body_height-roof+eps);
+        cylinder(d=tube_outer_diameter, h=effective_body_height-effective_roof+eps);
         translate([0, 0, -eps])
-            cylinder(d=tube_inner_diameter, h=body_height-roof+3*eps);
+            cylinder(d=tube_inner_diameter, h=effective_body_height-effective_roof+3*eps);
     }
 }
 
@@ -105,7 +114,7 @@ module brick() {
         shell();
         for (y = [0:ny-1], x = [0:nx-1]) {
             if (cell_value(x, y) == 1)
-                translate([(x+0.5)*pitch, (y+0.5)*pitch, body_height-eps])
+                translate([(x+0.5)*pitch, (y+0.5)*pitch, effective_body_height-eps])
                     cylinder(d=effective_stud_diameter, h=stud_height+eps);
 
             // Трубка только там, где вокруг точки присутствуют все четыре ячейки.
@@ -117,12 +126,12 @@ module brick() {
                 !occupied(x, y-1) && !occupied(x+1, y-1) &&
                 !occupied(x, y+1) && !occupied(x+1, y+1))
                 translate([(x+1)*pitch, (y+0.5)*pitch, 0])
-                    cylinder(d=rod_diameter, h=body_height-roof+eps);
+                    cylinder(d=rod_diameter, h=effective_body_height-effective_roof+eps);
             if (occupied(x, y) && occupied(x, y+1) &&
                 !occupied(x-1, y) && !occupied(x-1, y+1) &&
                 !occupied(x+1, y) && !occupied(x+1, y+1))
                 translate([(x+0.5)*pitch, (y+1)*pitch, 0])
-                    cylinder(d=rod_diameter, h=body_height-roof+eps);
+                    cylinder(d=rod_diameter, h=effective_body_height-effective_roof+eps);
         }
     }
 }

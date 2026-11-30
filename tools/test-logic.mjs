@@ -179,16 +179,20 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
     const md = await import(pathToFileURL(path.join(siteDir, 'src', 'models.js')).href);
     const legoSrc = fs.readFileSync(path.join(siteDir, 'src', 'scad', 'Lego_parametric.scad'), 'utf8');
     const lego = md.createLegoModel(legoSrc);
-    const legoKeys = ['body_height', 'wall', 'roof', 'body_clearance', 'narrow_wall_extra', 'stud_diameter_reduction', 'stud_height',
+    const legoKeys = ['part', 'body_height', 'wall', 'roof', 'body_clearance', 'narrow_wall_extra', 'stud_diameter_reduction', 'stud_height',
                       'tube_outer_diameter', 'tube_inner_diameter', 'rod_diameter', 'facets'];
-    check('Lego: схема без pitch, дефолты из скрипта, 4 группы',
+    check('Lego: схема без pitch, дефолты из скрипта, 5 групп',
       legoKeys.every(k => lego.schema.some(p => p.key === k))
       && !lego.schema.some(p => p.key === 'pitch')
-      && lego.defaults.body_height === 9.6 && lego.defaults.stud_height === 1.7
+      && lego.defaults.part === 'brick' && lego.defaults.body_height === 9.6 && lego.defaults.stud_height === 1.7
       && lego.defaults.tube_outer_diameter === 6.44 && lego.defaults.narrow_wall_extra === 0.1
       && lego.defaults.rod_diameter === 3.3
       && /pitch\s*=\s*8/.test(legoSrc) // шаг 8 мм зафиксирован в самом скрипте
-      && lego.groups.order.length === 4 && lego.code({ grid: [[1, 1], [1, 1]] }, [[1, 1], [1, 1]]) === 'Lego_2x2');
+      && lego.groups.order.length === 5 && lego.code({ grid: [[1, 1], [1, 1]], params: { ...lego.defaults } }, [[1, 1], [1, 1]]) === 'Lego_2x2');
+    check('Lego: у пластины скрыты высота и крыша кирпича, имя файла отдельное',
+      !lego.schemaFor({ params: { ...lego.defaults, part: 'plate' } }).some(p => p.key === 'body_height' || p.key === 'roof')
+      && lego.schemaFor({ params: { ...lego.defaults, part: 'brick' } }).some(p => p.key === 'body_height')
+      && lego.code({ grid: [[1, 1], [1, 1]], params: { ...lego.defaults, part: 'plate' } }, [[1, 1], [1, 1]]) === 'Lego_plate_2x2');
     const migratedLego = lego.validateState({ grid: [[1, 1], [1, 1]], params: { ...lego.defaults, tube_outer_diameter: 6.52, rod_diameter: 3.2 } });
     check('Lego: старое сохранение переходит на новые трубку и стержень',
       migratedLego && migratedLego.params.tube_outer_diameter === 6.44 && migratedLego.params.rod_diameter === 3.3
@@ -213,6 +217,20 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
       l3.rc === 0 && la3 && la3.size.every((s, i) => Math.abs(s - [32, 8, 11.3][i]) < 0.01)
       && Math.abs(la3.volume - 1749.1) < 20,
       l3.rc === 0 ? `размеры ${la3.size.map(s => s.toFixed(2)).join('x')}, объём ${la3.volume.toFixed(1)}` : sp.extractErrorMessage(l3.log, l3.rc));
+    const plate2x4 = { grid: grid.createGrid(4, 2, 1), params: { ...lego.defaults, part: 'plate' } };
+    const l4 = await run(legoSrc, lego.defs(plate2x4, grid.trimGrid(plate2x4.grid)));
+    const la4 = l4.rc === 0 ? analyzeStl(l4.bytes) : null;
+    check('Lego e2e пластина 2×4 — 32×16×4,9, объём ≈1200,5',
+      l4.rc === 0 && la4 && la4.size.every((s, i) => Math.abs(s - [32, 16, 4.9][i]) < 0.01)
+      && Math.abs(la4.volume - 1200.5) < 15,
+      l4.rc === 0 ? `размеры ${la4.size.map(s => s.toFixed(2)).join('x')}, объём ${la4.volume.toFixed(1)}` : sp.extractErrorMessage(l4.log, l4.rc));
+    const plate1x4 = { grid: grid.createGrid(4, 1, 1), params: { ...lego.defaults, part: 'plate' } };
+    const l5 = await run(legoSrc, lego.defs(plate1x4, grid.trimGrid(plate1x4.grid)));
+    const la5 = l5.rc === 0 ? analyzeStl(l5.bytes) : null;
+    check('Lego e2e пластина 1×4 — 32×8×4,9, объём ≈725,0',
+      l5.rc === 0 && la5 && la5.size.every((s, i) => Math.abs(s - [32, 8, 4.9][i]) < 0.01)
+      && Math.abs(la5.volume - 725.0) < 10,
+      l5.rc === 0 ? `размеры ${la5.size.map(s => s.toFixed(2)).join('x')}, объём ${la5.volume.toFixed(1)}` : sp.extractErrorMessage(l5.log, l5.rc));
   } catch (e) {
     check('Lego: схема и e2e', false, String(e.message));
   }
