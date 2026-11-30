@@ -121,6 +121,22 @@ check('все пресеты — прямоугольные и непустые'
     && ls.legoSetVariants(ls.LEGO_SETS[0]) === 7
     && ls.legoSetItemLabel({ part: 'brick', w: 4, h: 2 }) === 'Кирпич 2×4'
     && ls.legoSetItemLabel({ part: 'baseplate', w: 8, h: 8 }) === 'Основание 8×8');
+  const assemblySets = ls.LEGO_SETS.filter(ls.legoSetHasAssembly);
+  const sizeKey = item => `${item.part}|${Math.min(item.w, item.h)}x${Math.max(item.w, item.h)}`;
+  const assemblyFits = set => {
+    const inventory = new Map();
+    for (const item of set.items) inventory.set(sizeKey(item), (inventory.get(sizeKey(item)) || 0) + item.count);
+    const used = new Map();
+    for (const step of set.assembly) {
+      if (!parts.has(step.part) || step.w < 1 || step.h < 1 || step.w > 28 || step.h > 28
+        || step.x < 0 || step.y < 0 || step.z < 0) return false;
+      used.set(sizeKey(step), (used.get(sizeKey(step)) || 0) + 1);
+    }
+    for (const [key, count] of used) if ((inventory.get(key) || 0) < count) return false;
+    return true;
+  };
+  check('наборы Lego: пошаговая сборка есть у домика и машинки и не превышает состав',
+    assemblySets.map(set => set.id).join(',') === 'house,car' && assemblySets.every(assemblyFits));
 }
 
 // ---------- stl-utils ----------

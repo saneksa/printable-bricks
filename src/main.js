@@ -22,7 +22,7 @@ import {
 import { createLayoutEditor } from './js/layout-editor.js';
 import { stlPreview } from './js/thumbs.js';
 import { createBlocksModel, createLegoModel, createRailwayModel } from './models.js';
-import { LEGO_SETS, legoSetTotal, legoSetVariants, legoSetItemLabel } from './js/lego-sets.js';
+import { LEGO_SETS, legoSetTotal, legoSetVariants, legoSetItemLabel, legoSetHasAssembly } from './js/lego-sets.js';
 import { mountBuildStamp } from './js/build-stamp.js';
 import blocksSource from './scad/MegaBloks_parametric.scad?raw';
 import legoSource from './scad/Lego_parametric.scad?raw';
@@ -116,6 +116,7 @@ if (!restoredFromLink) {
 const client = new RenderClient();
 const dumpClient = new RenderClient(); // отдельный клиент для дампа раскладки: не отменяется рендерами деталей
 const setClient = new RenderClient(); // сборка наборов Lego: не отменяет рендер детали и раскладку
+const assemblyClient = new RenderClient(); // пошаговая сборка набора
 const viewer = new Viewer($('view'));
 function layoutGetContext() {
   if (!models.railway) return null;
@@ -492,6 +493,7 @@ function syncShapeControls() {
 function switchModel(id) {
   if (id !== 'railway' && !models[id]) return;
   activeId = id;
+  stopAssembly(true);
   setBuildToken++; // отменить незавершённый предпросмотр набора
   const model = activeModel();
   for (const tabId of ['blocks', 'lego', 'railway']) {
@@ -547,6 +549,9 @@ let legoMode = 'piece'; // 'piece' | 'sets'
 let selectedSetId = LEGO_SETS[0].id;
 let setBuildToken = 0; // отменяет устаревший предпросмотр набора
 const setStlCache = new Map(); // ключ (набор + параметры) → Promise<{merged, info, ...}>
+const assemblyCache = new Map(); // ключ (набор + параметры) → Promise<{instances, steps}>
+let assemblyTimer = null;
+let assemblyToken = 0;
 const SET_BED_WIDTH = 200; // виртуальный стол для раскладки деталей набора, мм
 const SET_MARGIN = 4;
 const SET_GAP = 4;
@@ -646,12 +651,18 @@ function renderSetDetails() {
   download.className = 'button button--primary';
   download.textContent = 'Скачать STL набора';
   download.addEventListener('click', () => downloadLegoSet(set, download));
+  const assemblyButton = document.createElement('button');
+  assemblyButton.type = 'button';
+  assemblyButton.className = 'button';
+  assemblyButton.textContent = 'Показать сборку';
+  assemblyButton.hidden = !legoSetHasAssembly(set);
+  assemblyButton.addEventListener('click', () => startAssembly(set, assemblyButton));
   const listButton = document.createElement('button');
   listButton.type = 'button';
   listButton.className = 'button';
   listButton.textContent = 'Список деталей';
   listButton.addEventListener('click', () => downloadSetList(set));
-  actions.append(download, listButton);
+  actions.append(download, assemblyButton, listButton);
   const progress = document.createElement('p');
   progress.id = 'set-progress';
   progress.className = 'set-progress';
@@ -717,6 +728,7 @@ function buildSetStl(set, onProgress) {
 }
 
 function showSetPreview(set, data) {
+  stopAssembly(true);
   viewer.userMoved = false;
   viewer.setModel(data.merged);
   const size = data.info.size.map(v => formatNumber(v)).join(' × ');
@@ -726,6 +738,7 @@ function showSetPreview(set, data) {
 }
 
 async function previewLegoSet(set) {
+  stopAssembly(true);
   const token = ++setBuildToken;
   setSetProgress('Строю набор…');
   try {
@@ -767,8 +780,106 @@ function downloadSetList(set) {
   saveText(lines.join('\n'), `Lego_set_${set.id}.txt`);
 }
 
+function stopAssembly(clear = true) {
+  assemblyToken++;
+  if (assemblyTimer) {
+    clearInterval(assemblyTimer);
+    assemblyTimer = null;
+  }
+  if (clear) viewer.clearAssembly();
+  $('btn-view-skeleton').disabled = false;
+}
+
+function buildAssemblyParts(set) {
+  if (!legoSetHasAssembly(set)) return Promise.reject(new Error('Для этого набора нет сборки'));
+  const lego = models.lego;
+  const cacheKey = `assembly|${set.id}|${JSON.stringify(lego.state.params)}`;
+  if (assemblyCache.has(cacheKey)) return assemblyCache.get(cacheKey);
+  const promise = (async () => {
+    const baseParams = { ...lego.state.params };
+    const unique = new Map();
+    for (const step of set.assembly) unique.set(`${step.part}|${step.w}x${step.h}`, step);
+    const stls = new Map();
+    let done = 0;
+    for (const [key, step] of unique) {
+      setSetProgress(`Строю детали сборки: ${done + 1} из ${unique.size}…`);
+      const grid = createGrid(step.w, step.h, 1);
+      const defs = lego.defs({ params: { ...baseParams, part: step.part } }, grid);
+      stls.set(key, await renderOnce(lego.source, defs, assemblyClient));
+      done++;
+    }
+    const instances = set.assembly.map((step, index) => ({
+      stl: stls.get(`${step.part}|${step.w}x${step.h}`),
+      x: step.x * 8,
+      y: step.y * 8,
+      z: step.z,
+      step: index,
+    }));
+    return { instances, steps: set.assembly.length, variants: unique.size };
+  })();
+  assemblyCache.set(cacheKey, promise);
+  promise.catch(() => assemblyCache.delete(cacheKey));
+  if (assemblyCache.size > 4) {
+    for (const key of assemblyCache.keys()) {
+      if (key !== cacheKey) { assemblyCache.delete(key); break; }
+    }
+  }
+  return promise;
+}
+
+async function startAssembly(set, button) {
+  if (!legoSetHasAssembly(set)) return;
+  stopAssembly(true);
+  setBuildToken++; // отменить незавершённый предпросмотр набора
+  const token = ++assemblyToken;
+  // Сборка показывается обычным материалом: «скелет» на группе деталей не нужен.
+  viewer.setSkeleton(false);
+  $('btn-view-skeleton').classList.remove('button--active');
+  $('btn-view-skeleton').setAttribute('aria-pressed', 'false');
+  $('btn-view-skeleton').disabled = true;
+  button.disabled = true;
+  setSetProgress(`Готовлю сборку «${set.name}»…`);
+  try {
+    const data = await buildAssemblyParts(set);
+    if (token !== assemblyToken || activeId !== 'lego' || legoMode !== 'sets') return;
+    viewer.setAssembly(data.instances);
+    viewer.revealAssemblyStep(0);
+    setStatus(`<b>Сборка «${set.name}»</b> · ${data.steps} деталей`);
+    let step = 1;
+    setSetProgress(`Сборка «${set.name}»: 1 из ${data.steps}`);
+    if (data.steps <= 1) {
+      setSetProgress(`Сборка «${set.name}»: готово`);
+      $('btn-view-skeleton').disabled = false;
+      return;
+    }
+    assemblyTimer = setInterval(() => {
+      if (token !== assemblyToken) {
+        clearInterval(assemblyTimer);
+        assemblyTimer = null;
+        return;
+      }
+      if (step >= data.steps) {
+        clearInterval(assemblyTimer);
+        assemblyTimer = null;
+        setSetProgress(`Сборка «${set.name}»: готово — ${data.steps} деталей`);
+        $('btn-view-skeleton').disabled = false;
+        return;
+      }
+      viewer.revealAssemblyStep(step);
+      step++;
+      setSetProgress(`Сборка «${set.name}»: ${step} из ${data.steps}`);
+    }, 240);
+  } catch (error) {
+    if (token === assemblyToken) setSetProgress(`Не удалось собрать: ${error.message}`);
+    $('btn-view-skeleton').disabled = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function selectLegoSet(id) {
   selectedSetId = id;
+  stopAssembly(true);
   renderSetCards();
   renderSetDetails();
   setBuildToken++;
@@ -797,6 +908,7 @@ function applyLegoMode() {
 
 function setLegoMode(mode) {
   if (activeId !== 'lego' || legoMode === mode) return;
+  stopAssembly(true);
   legoMode = mode;
   applyLegoMode();
   if (mode === 'sets') {

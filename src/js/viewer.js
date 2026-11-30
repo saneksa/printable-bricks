@@ -47,6 +47,10 @@ export class Viewer {
 
     this.material = new THREE.MeshStandardMaterial({ color: 0x2f7de1, metalness: 0.05, roughness: 0.55 });
     this.mesh = null;
+    // Пошаговая сборка набора: отдельные детали в одной группе.
+    this.assemblyGroup = null;
+    this.assemblyMeshes = [];
+    this.assemblyGeometries = [];
     // Режим «скелет»: полупрозрачный корпус и подчёркнутые рёбра детали.
     this.skeletonVisible = false;
     this.edges = null;
@@ -73,6 +77,24 @@ export class Viewer {
         this.grid.visible = gridWanted;
         this.needsRender = true;
       }
+      // Появление деталей при пошаговой сборке: короткий «вырост» из точки.
+      if (this.assemblyMeshes.length) {
+        const now = performance.now();
+        let animating = false;
+        for (const mesh of this.assemblyMeshes) {
+          if (!mesh.userData.growAt) continue;
+          const t = Math.min(1, (now - mesh.userData.growAt) / 220);
+          const s = 0.01 + 0.99 * (t * t * (3 - 2 * t));
+          mesh.scale.setScalar(s);
+          if (t >= 1) {
+            mesh.scale.setScalar(1);
+            mesh.userData.growAt = 0;
+          } else {
+            animating = true;
+          }
+        }
+        if (animating) this.needsRender = true;
+      }
       if (moved || this.needsRender) {
         this.renderer.render(this.scene, this.camera);
         this.needsRender = false;
@@ -90,8 +112,75 @@ export class Viewer {
     this.camera.updateProjectionMatrix();
   }
 
+  // Объект, который сейчас показывается: пошаговая сборка или обычная модель.
+  contentObject() {
+    return this.assemblyGroup && this.assemblyGroup.children.length ? this.assemblyGroup : this.mesh;
+  }
+
+  // Показать сборку: instances — [{ stl, x, y, z, step }] в координатах модели (z вверх).
+  setAssembly(instances) {
+    this.clearAssembly();
+    const group = new THREE.Group();
+    const geometries = new Map();
+    for (const inst of instances) {
+      let geometry = geometries.get(inst.stl);
+      if (!geometry) {
+        geometry = toCreasedNormals(new STLLoader().parse(inst.stl), THREE.MathUtils.degToRad(30));
+        geometry.rotateX(-Math.PI / 2);
+        geometries.set(inst.stl, geometry);
+      }
+      const mesh = new THREE.Mesh(geometry, this.material);
+      // STL: модель Z вверх; после поворота X→X, Y→−Z, Z→Y.
+      mesh.position.set(inst.x, inst.z, -inst.y);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.visible = false;
+      mesh.userData.step = inst.step;
+      group.add(mesh);
+      this.assemblyMeshes.push(mesh);
+    }
+    this.assemblyGroup = group;
+    this.assemblyGeometries = [...geometries.values()];
+    this.scene.add(group);
+    if (this.mesh) this.mesh.visible = false;
+    this.clearEdges();
+    const box = new THREE.Box3().setFromObject(group);
+    const size = box.getSize(new THREE.Vector3());
+    this.fitEnvironment(Math.max(size.x, size.y, size.z) / 2);
+    this.userMoved = false;
+    this.frame();
+    this.needsRender = true;
+    return this.assemblyMeshes.length;
+  }
+
+  clearAssembly() {
+    if (this.assemblyGroup) {
+      this.scene.remove(this.assemblyGroup);
+      this.assemblyGroup = null;
+    }
+    for (const geometry of this.assemblyGeometries) geometry.dispose();
+    this.assemblyGeometries = [];
+    this.assemblyMeshes = [];
+    if (this.mesh) this.mesh.visible = true;
+    this.needsRender = true;
+  }
+
+  // Показать все детали с шагом <= step; новые появляются с анимацией.
+  revealAssemblyStep(step) {
+    let changed = false;
+    for (const mesh of this.assemblyMeshes) {
+      if (mesh.userData.step > step || mesh.visible) continue;
+      mesh.visible = true;
+      mesh.scale.setScalar(0.01);
+      mesh.userData.growAt = performance.now();
+      changed = true;
+    }
+    if (changed) this.needsRender = true;
+  }
+
   // stl — ArrayBuffer бинарного STL. Возвращает { triangles }.
   setModel(stl) {
+    this.clearAssembly();
     const geometry = toCreasedNormals(new STLLoader().parse(stl), THREE.MathUtils.degToRad(30));
     // В модели ось Z направлена вверх, а в three.js вверх — ось Y. Поворот на -90° вокруг X сохраняет
     // направление X (слева направо) и ставит передний край модели (y = 0) ближе к зрителю.
@@ -123,13 +212,14 @@ export class Viewer {
 
   // «Вписать»: поставить камеру так, чтобы все 8 углов габаритного параллелепипеда модели были в кадре с полями ~8 %.
   frame() {
-    if (!this.mesh) return;
+    const object = this.contentObject();
+    if (!object) return;
     // Сбросить инерцию вращения: иначе камера «уплывёт» сразу после перестановки.
     this.controls.enableDamping = false;
     this.controls.update();
     this.controls.enableDamping = true;
 
-    const box = new THREE.Box3().setFromObject(this.mesh);
+    const box = new THREE.Box3().setFromObject(object);
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
     this.controls.target.copy(center);
@@ -189,7 +279,8 @@ export class Viewer {
     this.grid.visible = this.gridVisible;
     this.scene.add(this.grid);
 
-    const center = this.mesh ? new THREE.Box3().setFromObject(this.mesh).getCenter(new THREE.Vector3()) : new THREE.Vector3();
+    const object = this.contentObject();
+    const center = object ? new THREE.Box3().setFromObject(object).getCenter(new THREE.Vector3()) : new THREE.Vector3();
     this.sun.position.copy(center).addScaledVector(new THREE.Vector3(0.6, 1.4, 0.9), radius * 4);
     this.sun.target.position.copy(center);
     const shadowCamera = this.sun.shadow.camera;
@@ -267,8 +358,9 @@ export class Viewer {
   setGridPitch(pitch) {
     if (!pitch || pitch <= 0 || pitch === this.gridPitch) return;
     this.gridPitch = pitch;
-    if (this.mesh) {
-      const size = new THREE.Box3().setFromObject(this.mesh).getSize(new THREE.Vector3());
+    const object = this.contentObject();
+    if (object) {
+      const size = new THREE.Box3().setFromObject(object).getSize(new THREE.Vector3());
       this.fitEnvironment(Math.max(size.x, size.y, size.z) / 2);
     }
     this.needsRender = true;
@@ -283,7 +375,7 @@ export class Viewer {
       // Снизу: +X остаётся справа, передний край детали — сверху (как на проекции снизу).
       bottom: { dir: new THREE.Vector3(0, -1, 0.0001).normalize(), up: new THREE.Vector3(0, 0, 1) },
     }[name];
-    if (!preset || !this.mesh) return;
+    if (!preset || !this.contentObject()) return;
     this.controls.enableDamping = false;
     this.controls.update();
     this.controls.enableDamping = true;
@@ -303,6 +395,7 @@ export class Viewer {
   dispose() {
     cancelAnimationFrame(this.animationId);
     this.resizeObserver.disconnect();
+    this.clearAssembly();
     this.clearEdges();
     this.edgeMaterial.dispose();
     this.controls.dispose();
