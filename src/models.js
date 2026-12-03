@@ -262,6 +262,15 @@ const LEGO_PARAM_SCHEMA = [
   { key: 'baseplate_thickness', label: 'Толщина основания', unit: 'мм', group: 'base',
     min: 1, max: 4, step: 0.1,
     help: 'Толщина поля основания без шипов. 2 мм — как у вашей тестовой пластины.' },
+  { key: 'slope_front_height', label: 'Высота кромки ската', unit: 'мм', group: 'slope',
+    min: 0.8, max: 6, step: 0.1,
+    help: 'Высота нижнего края ската над основанием кирпича. При 1,6 мм уклон получается ровно 45°.' },
+  { key: 'side_stud_length', label: 'Длина бокового шипа оси', unit: 'мм', group: 'wheel',
+    min: 1, max: 6, step: 0.1,
+    help: 'Насколько шип выступает из стенки кирпича-оси. Колесо держится на нём трубкой: длиннее — крепче, но надевается туго.' },
+  { key: 'wheel_diameter', label: 'Диаметр колеса', unit: 'мм', group: 'wheel',
+    min: 16, max: 48, step: 1,
+    help: 'Наружный диаметр колеса. Толщина колеса равна высоте корпуса кирпича, ступица — обычный шип.' },
   { key: 'body_height', label: 'Высота корпуса', unit: 'мм', group: 'size',
     min: 4, max: 24, step: 0.1,
     help: 'Высота стенок кирпичика без шипов.' },
@@ -289,23 +298,76 @@ const LEGO_PARAM_SCHEMA = [
 ];
 
 const LEGO_GROUPS = {
-  order: ['form', 'fit', 'size', 'base', 'mount', 'quality'],
-  labels: { form: 'Что строить', fit: 'Посадка', size: 'Размеры', base: 'Основание', mount: 'Нижнее крепление', quality: 'Качество' },
+  order: ['form', 'fit', 'size', 'base', 'slope', 'wheel', 'mount', 'quality'],
+  labels: {
+    form: 'Что строить', fit: 'Посадка', size: 'Размеры', base: 'Основание', slope: 'Скат',
+    wheel: 'Ось и колесо', mount: 'Нижнее крепление', quality: 'Качество',
+  },
+};
+
+// Правила формы для типов детали Lego. mask — фигура по маске ячеек; rect — полный
+// прямоугольник не меньше min×min (задаётся размером поля); none — сетка не нужна.
+// editor: false — маску рисовать нельзя, только менять размер поля.
+const LEGO_PART_RULES = {
+  brick: { grid: 'mask' },
+  plate: { grid: 'mask' },
+  baseplate: { grid: 'rect', minX: 1, minY: 1, editor: false },
+  // Скату нужны две ячейки в глубину: передняя уходит под уклон, задняя остаётся ровной.
+  slope: { grid: 'rect', minX: 1, minY: 2, editor: false },
+  axle: { grid: 'rect', minX: 1, minY: 1, editor: false },
+  wheel: { grid: 'none' },
+};
+const LEGO_PART_FALLBACK = [
+  { value: 'brick', label: 'Кирпич' },
+  { value: 'plate', label: 'Пластина' },
+  { value: 'baseplate', label: 'Основание' },
+  { value: 'slope', label: 'Скат' },
+  { value: 'axle', label: 'Кирпич-ось' },
+  { value: 'wheel', label: 'Колесо' },
+];
+// Какие параметры детали не используются: их нет в панели для этой детали,
+// и их изменение не считается нарушением совместимости.
+const LEGO_UNUSED_PARAMS = {
+  brick: ['baseplate_thickness', 'slope_front_height', 'side_stud_length', 'wheel_diameter'],
+  plate: ['body_height', 'roof', 'baseplate_thickness', 'slope_front_height', 'side_stud_length', 'wheel_diameter'],
+  baseplate: ['body_height', 'roof', 'wall', 'narrow_wall_extra', 'tube_outer_diameter', 'tube_inner_diameter', 'rod_diameter',
+    'slope_front_height', 'side_stud_length', 'wheel_diameter'],
+  slope: ['baseplate_thickness', 'side_stud_length', 'wheel_diameter'],
+  axle: ['baseplate_thickness', 'slope_front_height', 'wheel_diameter'],
+  wheel: ['baseplate_thickness', 'slope_front_height', 'side_stud_length', 'narrow_wall_extra', 'rod_diameter'],
+};
+// Подсказка под полем для деталей-прямоугольников (общее для всех — «ячейки заполняются сами»).
+const LEGO_RECT_HINTS = {
+  baseplate: 'Основание: плоское поле с шипами, низ без полости.',
+  slope: 'Скат: нижняя (передняя) строка поля уходит под уклон, подъём к заднему краю.',
+  axle: 'Кирпич-ось: боковой шип посередине передней стенки, на него надевается колесо.',
 };
 
 export function createLegoModel(source) {
-  const partOptions = parseScadSelect(source, 'part') || [
-    { value: 'brick', label: 'Кирпич' },
-    { value: 'plate', label: 'Пластина' },
-    { value: 'baseplate', label: 'Основание' },
-  ];
+  const partOptions = parseScadSelect(source, 'part') || LEGO_PART_FALLBACK;
   const schema = [
     { key: 'part', kind: 'select', label: 'Что строить', group: 'form', options: partOptions,
-      help: 'Кирпич — обычная деталь высотой 9,6 мм. Пластина — тонкая, 3,2 мм. Основание — поле 2 мм с шипами сверху и плоским низом.' },
+      help: 'Кирпич — обычная деталь высотой 9,6 мм. Пластина — тонкая, 3,2 мм. Основание — поле 2 мм с шипами сверху и плоским низом. '
+        + 'Скат — кирпич с наклонной передней ячейкой (крыша, лобовое стекло). Кирпич-ось — с боковым шипом, колесо надевается на него.' },
     ...LEGO_PARAM_SCHEMA,
   ];
   const numericKeys = LEGO_PARAM_SCHEMA.map(p => p.key);
   const defaults = parseScadDefaultsFor(source, ['part', ...numericKeys], numericKeys);
+  const partOf = state => String(state.params.part);
+  const labelOf = part => {
+    const option = partOptions.find(o => String(o.value) === part);
+    return option ? option.label : part;
+  };
+  const unused = part => LEGO_UNUSED_PARAMS[String(part)] || LEGO_UNUSED_PARAMS.brick;
+  const compat = (params, defs) => LEGO_PARAM_SCHEMA
+    .filter(p => p.compat && params[p.key] !== defs[p.key] && !unused(params.part).includes(p.key))
+    .map(p => `Изменён параметр «${p.label}»: посадка может отличаться от заводских деталей LEGO.`);
+  // У прямоугольных деталей (основание, скат, кирпич-ось) важнее «ширина×высота» поля, чем «строки×столбцы».
+  const shapeText = (state, grid) => {
+    const part = partOf(state);
+    if (part === 'wheel') return `⌀${formatNumber(state.params.wheel_diameter)} × ${formatNumber(state.params.body_height)} мм`;
+    return part === 'plate' || part === 'brick' ? shapeLabel(grid) : `${gridWidth(grid)}×${gridHeight(grid)}`;
+  };
   const model = makeGridModel({
     id: 'lego',
     tabLabel: 'Lego',
@@ -320,46 +382,26 @@ export function createLegoModel(source) {
     gridPitch: 8,
     color: '#f2cd37', // классический жёлтый
     namePrefix: state => {
-      const part = String(state.params.part);
-      return part === 'plate' ? 'Пластина ' : part === 'baseplate' ? 'Основание ' : '';
+      const part = partOf(state);
+      if (part === 'brick') return '';
+      return part === 'plate' ? 'Пластина ' : part === 'baseplate' ? 'Основание ' : `${labelOf(part)} `;
     },
-    // У основания ширина и высота важнее «строк×столбцов»: показываем X×Y.
-    shapeLabel: (state, grid) => String(state.params.part) === 'baseplate'
-      ? `${gridWidth(grid)}×${gridHeight(grid)}`
-      : shapeLabel(grid),
-    compat: (params, defs) => {
-      const part = String(params.part);
-      const hiddenForBase = new Set(['body_height', 'roof', 'wall', 'narrow_wall_extra',
-        'tube_outer_diameter', 'tube_inner_diameter', 'rod_diameter']);
-      return LEGO_PARAM_SCHEMA
-        .filter(p => p.compat && params[p.key] !== defs[p.key]
-          && !(part === 'baseplate' && hiddenForBase.has(p.key))
-          && !(part === 'plate' && (p.key === 'body_height' || p.key === 'roof')))
-        .map(p => `Изменён параметр «${p.label}»: посадка может отличаться от заводских деталей LEGO.`);
-    },
+    shapeLabel: shapeText,
+    compat,
   });
   model.partOptions = partOptions;
-  // У пластины и основания часть параметров кирпича не используется.
-  model.schemaFor = state => {
-    const part = String(state.params.part);
-    if (part === 'baseplate') {
-      const hidden = new Set(['body_height', 'roof', 'wall', 'narrow_wall_extra',
-        'tube_outer_diameter', 'tube_inner_diameter', 'rod_diameter']);
-      return schema.filter(p => !hidden.has(p.key));
-    }
-    if (part === 'plate') {
-      return schema.filter(p => p.key !== 'body_height' && p.key !== 'roof' && p.key !== 'baseplate_thickness');
-    }
-    return schema.filter(p => p.key !== 'baseplate_thickness');
-  };
-  // Основание — всегда прямоугольник; ширина и высота задаются полем ячеек.
-  model.partMeta = part => String(part) === 'baseplate'
-    ? { grid: 'rect', minX: 1, minY: 1, editor: false }
-    : { grid: 'mask' };
+  model.partLabel = state => labelOf(partOf(state));
+  // Часть параметров каждой детали не используется: в панель идут только её параметры.
+  model.schemaFor = state => schema.filter(p => p.key === 'part' || !unused(partOf(state)).includes(p.key));
+  model.partMeta = part => LEGO_PART_RULES[String(part)] || LEGO_PART_RULES.brick;
+  // Колесу сетка не нужна: true только у деталей с маской или прямоугольником.
+  model.usesGrid = state => model.partMeta(partOf(state)).grid !== 'none';
+  // Прямоугольные детали — всегда полный прямоугольник не меньше минимального размера.
   model.enforcePart = state => {
-    if (String(state.params.part) !== 'baseplate') return false;
-    const w = Math.max(1, Math.min(model.maxGrid, gridWidth(state.grid) || 0));
-    const h = Math.max(1, Math.min(model.maxGrid, gridHeight(state.grid) || 0));
+    const meta = model.partMeta(partOf(state));
+    if (meta.grid !== 'rect') return false;
+    const w = Math.min(model.maxGrid, Math.max(meta.minX, gridWidth(state.grid) || 0));
+    const h = Math.min(model.maxGrid, Math.max(meta.minY, gridHeight(state.grid) || 0));
     const isFull = state.grid.length === h
       && state.grid.every(row => row.length === w && row.every(v => v === 1));
     if (isFull) return false;
@@ -370,18 +412,59 @@ export function createLegoModel(source) {
     if (meta.grid !== 'rect') return 'Нижний ряд — передний край кирпичика. Правая кнопка мыши стирает.';
     const w = gridWidth(state.grid);
     const h = gridHeight(state.grid);
-    return `Основание: ${w} × ${h} ячеек = ${w * 8} × ${h * 8} мм. Ячейки заполняются сами.`;
+    return `${LEGO_RECT_HINTS[partOf(state)] || LEGO_RECT_HINTS.baseplate} ${w} × ${h} ячеек = ${w * 8} × ${h * 8} мм. Ячейки заполняются сами.`;
   };
-  model.sizeLabel = state => String(state.params.part) === 'baseplate'
-    ? 'Ширина × высота, ячеек:'
-    : 'Поле, ячеек:';
   const baseCode = model.code;
   model.code = (state, grid) => {
-    const part = String(state.params.part);
-    if (part === 'baseplate') return `Lego_baseplate_${gridWidth(grid)}x${gridHeight(grid)}`;
+    const part = partOf(state);
+    if (part === 'wheel') return `Lego_wheel_${fileNumber(state.params.wheel_diameter)}`;
     if (part === 'plate') return `Lego_plate_${shapeCode(grid)}`;
-    return baseCode(state, grid);
+    if (part === 'brick') return baseCode(state, grid);
+    return `Lego_${part}_${gridWidth(grid)}x${gridHeight(grid)}`; // прямоугольные: ширина × высота
   };
+  const baseStatusHtml = model.statusHtml;
+  model.statusHtml = (state, grid, info, totalMs) => {
+    if (partOf(state) !== 'wheel') return baseStatusHtml(state, grid, info, totalMs);
+    return `<b>${model.partLabel(state)} ${shapeText(state)}</b> · `
+      + `${info.size.map(v => formatNumber(v)).join(' × ')} мм · `
+      + `объём ${formatNumber(info.volume / 1000, 2)} см³ · ≈ ${formatNumber(plaGrams(info.volume), 0)} г PLA · `
+      + `построено за ${formatNumber(totalMs / 1000, 2)} с`;
+  };
+  model.notes = (state, grid, info) => {
+    const part = partOf(state);
+    const notes = [];
+    if (part === 'wheel') notes.push('Колесо надевается центральной трубкой на боковой шип детали «Кирпич-ось» и крутится на нём. На машину нужно четыре колеса.');
+    if (part === 'axle') notes.push('На каждый боковой шип нужно одно колесо (деталь «Колесо»).');
+    // У колеса нет сетки — считать «острова» не для чего.
+    if (part !== 'wheel' && countIslands(grid) > 1) notes.push(`Фигура распадается на ${countIslands(grid)} отдельных детали — они выйдут одним STL, но это разные предметы.`);
+    if (!fitsPrinter(info.size)) notes.push('Деталь не поместится на стол 220×220 мм — проверьте размеры своего принтера.');
+    notes.push(...compat(state.params, defaults));
+    return notes;
+  };
+  // Значения для «Скачать SCAD»: колесу маска не нужна.
+  model.exportValues = (state, grid) => {
+    const values = { ...state.params };
+    if (partOf(state) === 'wheel') {
+      values.use_cell_map = false;
+    } else {
+      values.use_cell_map = true;
+      values.cell_map = grid;
+    }
+    return values;
+  };
+  // Колесо строится без маски; остальным деталям, как и раньше, нужна непустая сетка.
+  model.defs = (state, grid) => {
+    let shape = [];
+    if (partOf(state) !== 'wheel') {
+      if (!grid || countCells(grid) === 0) throw new Error('Нарисуйте хотя бы одну ячейку');
+      shape = ['use_cell_map=true', `cell_map=${formatScadValue(grid)}`];
+    }
+    return [...shape, ...['part', ...numericKeys].map(key => `${key}=${formatScadValue(state.params[key])}`)];
+  };
+  // Прямоугольные детали задаются размером поля: подпись «Ширина × высота».
+  model.sizeLabel = state => model.partMeta(partOf(state)).grid === 'rect'
+    ? 'Ширина × высота, ячеек:'
+    : 'Поле, ячеек:';
   // Миграция сохранений: в старой версии наружный диаметр трубки был 6,52 мм,
   // а стержень узких деталей — 3,2 мм. Если пользователь их не менял, подставляем
   // новые значения — иначе правка скрипта не подействует на сохранённые кирпичики.

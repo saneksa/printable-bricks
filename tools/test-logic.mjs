@@ -109,7 +109,7 @@ check('все пресеты — прямоугольные и непустые'
 // ---------- наборы Lego ----------
 {
   const ls = await imp('lego-sets.js');
-  const parts = new Set(['brick', 'plate', 'baseplate']);
+  const parts = new Set(Object.keys(ls.LEGO_PART_LABELS));
   check('наборы Lego: 6 наборов, детали корректны',
     ls.LEGO_SETS.length === 6 && ls.LEGO_SETS.every(set => set.name && set.description
       && set.items.length > 0
@@ -120,7 +120,8 @@ check('все пресеты — прямоугольные и непустые'
     ls.LEGO_SETS[0].id === 'starter' && ls.legoSetTotal(ls.LEGO_SETS[0]) === 88
     && ls.legoSetVariants(ls.LEGO_SETS[0]) === 7
     && ls.legoSetItemLabel({ part: 'brick', w: 4, h: 2 }) === 'Кирпич 2×4'
-    && ls.legoSetItemLabel({ part: 'baseplate', w: 8, h: 8 }) === 'Основание 8×8');
+    && ls.legoSetItemLabel({ part: 'baseplate', w: 8, h: 8 }) === 'Основание 8×8'
+    && ls.legoSetItemLabel({ part: 'wheel', w: 3, h: 2 }) === 'Колесо');
   const assemblySets = ls.LEGO_SETS.filter(ls.legoSetHasAssembly);
   const sizeKey = item => `${item.part}|${Math.min(item.w, item.h)}x${Math.max(item.w, item.h)}`;
   const assemblyFits = set => {
@@ -129,7 +130,7 @@ check('все пресеты — прямоугольные и непустые'
     const used = new Map();
     for (const step of set.assembly) {
       if (!parts.has(step.part) || step.w < 1 || step.h < 1 || step.w > 28 || step.h > 28
-        || step.x < 0 || step.y < 0 || step.z < 0) return false;
+        || step.x < 0 || step.y < 0 || step.z < 0 || (step.rot || 0) % 90 !== 0) return false;
       used.set(sizeKey(step), (used.get(sizeKey(step)) || 0) + 1);
     }
     for (const [key, count] of inventory) if ((used.get(key) || 0) !== count) return false;
@@ -138,22 +139,38 @@ check('все пресеты — прямоугольные и непустые'
   };
   check('наборы Lego: сборка есть у домика и машинки и использует весь состав',
     assemblySets.map(set => set.id).join(',') === 'house,car' && assemblySets.every(assemblyFits));
-  const bodyHeight = { brick: 9.6, plate: 3.2, baseplate: 2.0 };
-  const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-  const assemblySupported = set => {
-    const placed = [];
-    for (const step of set.assembly) {
-      if (bodyHeight[step.part] === undefined) return false;
-      if (step.z > 0) {
-        const supported = placed.some(prev => Math.abs(prev.z + bodyHeight[prev.part] - step.z) < 0.01 && overlaps(prev, step));
-        if (!supported) return false; // деталь висит в воздухе
-      }
-      if (placed.some(prev => Math.abs(prev.z - step.z) < 0.01 && overlaps(prev, step))) return false;
-      placed.push(step);
-    }
-    return true;
-  };
-  check('наборы Lego: в сборке нет пересечений и висящих деталей', assemblySets.every(assemblySupported));
+  // Валидатор сборки (тот же, что можно вызвать для любой новой модели): детали не
+  // пересекаются, каждая крепится по шипам (стоит на шипе снизу, держит деталь сверху,
+  // колесо — надето на боковой шип оси; простого примыкания сбоку недостаточно),
+  // вся модель связана и что-то стоит на земле. Повороты и колесо на ребре учтены.
+  check('наборы Lego: валидатор — сборки домика и машинки корректны',
+    assemblySets.every(set => eq(ls.legoValidateAssembly(set.assembly), [])));
+  const carSteps = assemblySets.find(set => set.id === 'car').assembly;
+  const roof = carSteps.find(s => s.role === 'glass' && s.x === 5); // вторая стеклянная деталь ряда
+  check('наборы Lego: валидатор ловит деталь в воздухе и пересечение',
+    ls.legoValidateAssembly([...carSteps, { part: 'plate', w: 1, h: 1, x: 30, y: 30, z: 30, rot: 0, role: 'deck', stage: '' }])
+      .some(text => /#41 .*висит в воздухе/.test(text))
+    && roof && ls.legoValidateAssembly(carSteps.map(s => (s === roof ? { ...s, x: s.x + 2 } : s)))
+      .some(text => /пересекаются/.test(text)));
+  check('наборы Lego: валидатор ловит оторвавшийся узел и колесо мимо оси',
+    /распадается/.test(ls.legoValidateAssembly(carSteps.filter(s => s.role !== 'bumper')).join('\n'))
+    && ls.legoValidateAssembly(carSteps.map(s => (s.part === 'wheel' ? { ...s, x: s.x + 2 } : s)))
+      .some(text => /колесо не надето на шип оси/.test(text)));
+  const big = ls.legoHeights({ body_height: 12, baseplate_thickness: 3, side_stud_length: 4, wheel_diameter: 30 });
+  const tallHouse = ls.buildSetAssembly(assemblySets[0], big);
+  const tallCar = ls.buildSetAssembly(assemblySets[1], big);
+  check('наборы Lego: сборка пересчитывается под другие высоты детали и остаётся корректной',
+    tallHouse.length === assemblySets[0].assembly.length && tallHouse[1].z === 3 && tallHouse[2].z === 3
+    && eq(ls.legoValidateAssembly(tallHouse, big), []) && eq(ls.legoValidateAssembly(tallCar, big), [])
+    && tallCar.filter(s => s.part === 'wheel').every(s => Math.abs(s.z - 15) < 1e-9));
+  const wheelPose = ls.legoStepPose(carSteps.find(s => s.part === 'wheel'));
+  check('наборы Lego: колесо ставится на ребро, деталь с поворотом 90° — началом в углу',
+    wheelPose.tilt === 90
+    && eq((({ x, y }) => [x, y])(ls.legoStepPose({ part: 'brick', w: 4, h: 1, x: 2, y: 3, z: 0, rot: 90 })), [24, 24])
+    && throws(() => ls.legoStepPose({ part: 'brick', w: 1, h: 1, x: 0, y: 0, z: 0, rot: 45 })));
+  check('наборы Lego: подсказка цветов группирует роли по цвету',
+    /стены — жёлтый/.test(ls.legoSetColorGuide(assemblySets[0].assembly))
+    && /колёса — чёрный/.test(ls.legoSetColorGuide(carSteps)));
 }
 
 // ---------- stl-utils ----------
@@ -235,17 +252,20 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
     const legoSrc = fs.readFileSync(path.join(siteDir, 'src', 'scad', 'Lego_parametric.scad'), 'utf8');
     const lego = md.createLegoModel(legoSrc);
     const legoKeys = ['part', 'body_height', 'wall', 'roof', 'body_clearance', 'narrow_wall_extra', 'baseplate_thickness',
+                      'slope_front_height', 'side_stud_length', 'wheel_diameter',
                       'stud_diameter_reduction', 'stud_height',
                       'tube_outer_diameter', 'tube_inner_diameter', 'rod_diameter', 'facets'];
-    check('Lego: схема без pitch, дефолты из скрипта, 6 групп',
+    check('Lego: схема без pitch, дефолты из скрипта, 8 групп',
       legoKeys.every(k => lego.schema.some(p => p.key === k))
       && !lego.schema.some(p => p.key === 'pitch')
       && lego.defaults.part === 'brick' && lego.defaults.body_height === 9.6 && lego.defaults.stud_height === 1.7
       && lego.defaults.tube_outer_diameter === 6.44 && lego.defaults.narrow_wall_extra === 0.1
       && lego.defaults.rod_diameter === 3.3 && lego.defaults.baseplate_thickness === 2.0
+      && lego.defaults.slope_front_height === 1.6 && lego.defaults.side_stud_length === 3.2
+      && lego.defaults.wheel_diameter === 24
       && /pitch\s*=\s*8/.test(legoSrc) // шаг 8 мм зафиксирован в самом скрипте
-      && lego.groups.order.length === 6 && lego.maxGrid === 28
-      && lego.partOptions.map(o => o.value).join(',') === 'brick,plate,baseplate'
+      && lego.groups.order.length === 8 && lego.maxGrid === 28
+      && lego.partOptions.map(o => o.value).join(',') === 'brick,plate,baseplate,slope,axle,wheel'
       && lego.code({ grid: [[1, 1], [1, 1]], params: { ...lego.defaults } }, [[1, 1], [1, 1]]) === 'Lego_2x2');
     check('Lego: у пластины скрыты высота и крыша кирпича, имя файла отдельное',
       !lego.schemaFor({ params: { ...lego.defaults, part: 'plate' } }).some(p => p.key === 'body_height' || p.key === 'roof')
@@ -272,6 +292,17 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
     check('Lego: основание всегда прямоугольник',
       lego.enforcePart(notRectBase) === true && notRectBase.grid.length === 2 && notRectBase.grid[0].length === 2
       && notRectBase.grid.every(row => row.every(v => v === 1)));
+    const wheelState = { grid: grid.createGrid(2, 2, 1), params: { ...lego.defaults, part: 'wheel' } };
+    check('Lego: скату нужно две ячейки в глубину, колесу сетка не нужна',
+      lego.partMeta('slope').grid === 'rect' && lego.partMeta('slope').minY === 2
+      && lego.partMeta('wheel').grid === 'none'
+      && lego.usesGrid(wheelState) === false
+      && lego.usesGrid({ params: { ...lego.defaults, part: 'slope' } }) === true
+      && lego.code({ grid: grid.createGrid(2, 2, 1), params: { ...lego.defaults, part: 'slope' } }, grid.createGrid(2, 2, 1)) === 'Lego_slope_2x2'
+      && lego.code(wheelState, wheelState.grid) === 'Lego_wheel_24'
+      && lego.schemaFor(wheelState).some(p => p.key === 'wheel_diameter')
+      && !lego.schemaFor(wheelState).some(p => p.key === 'narrow_wall_extra')
+      && !lego.defs(wheelState, null).some(d => d.startsWith('cell_map=')));
     const migratedLego = lego.validateState({ grid: [[1, 1], [1, 1]], params: { ...lego.defaults, tube_outer_diameter: 6.52, rod_diameter: 3.2 } });
     check('Lego: старое сохранение переходит на новые трубку и стержень',
       migratedLego && migratedLego.params.tube_outer_diameter === 6.44 && migratedLego.params.rod_diameter === 3.3
@@ -317,6 +348,27 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
       l6.rc === 0 && la6 && la6.size.every((s, i) => Math.abs(s - [32, 16, 3.7][i]) < 0.01)
       && Math.abs(la6.volume - 1301.6) < 15,
       l6.rc === 0 ? `размеры ${la6.size.map(s => s.toFixed(2)).join('x')}, объём ${la6.volume.toFixed(1)}` : sp.extractErrorMessage(l6.log, l6.rc));
+    const slope2x2 = { grid: grid.createGrid(2, 2, 1), params: { ...lego.defaults, part: 'slope' } };
+    const l7 = await run(legoSrc, lego.defs(slope2x2, grid.trimGrid(slope2x2.grid)));
+    const la7 = l7.rc === 0 ? analyzeStl(l7.bytes) : null;
+    check('Lego e2e скат 2×2 — 16×16×11,3, объём ≈1118,6',
+      l7.rc === 0 && la7 && la7.size.every((s, i) => Math.abs(s - [16, 16, 11.3][i]) < 0.01)
+      && Math.abs(la7.volume - 1118.6) < 15,
+      l7.rc === 0 ? `размеры ${la7.size.map(s => s.toFixed(2)).join('x')}, объём ${la7.volume.toFixed(1)}` : sp.extractErrorMessage(l7.log, l7.rc));
+    const axle2x2 = { grid: grid.gridFromRows(['##', '##']), params: { ...lego.defaults, part: 'axle' } };
+    const l8 = await run(legoSrc, lego.defs(axle2x2, grid.trimGrid(axle2x2.grid)));
+    const la8 = l8.rc === 0 ? analyzeStl(l8.bytes) : null;
+    check('Lego e2e кирпич-ось 2×2 — 16×19,2×11,3, объём ≈1466,8',
+      l8.rc === 0 && la8 && la8.size.every((s, i) => Math.abs(s - [16, 19.2, 11.3][i]) < 0.01)
+      && Math.abs(la8.volume - 1466.8) < 15,
+      l8.rc === 0 ? `размеры ${la8.size.map(s => s.toFixed(2)).join('x')}, объём ${la8.volume.toFixed(1)}` : sp.extractErrorMessage(l8.log, l8.rc));
+    const wheelPart = { grid: grid.createGrid(2, 2, 1), params: { ...lego.defaults, part: 'wheel' } };
+    const l9 = await run(legoSrc, lego.defs(wheelPart, null));
+    const la9 = l9.rc === 0 ? analyzeStl(l9.bytes) : null;
+    check('Lego e2e колесо — ⌀24×11,3, объём ≈1774,3',
+      l9.rc === 0 && la9 && la9.size.every((s, i) => Math.abs(s - [24, 24, 11.3][i]) < 0.01)
+      && Math.abs(la9.volume - 1774.3) < 15,
+      l9.rc === 0 ? `размеры ${la9.size.map(s => s.toFixed(2)).join('x')}, объём ${la9.volume.toFixed(1)}` : sp.extractErrorMessage(l9.log, l9.rc));
   } catch (e) {
     check('Lego: схема и e2e', false, String(e.message));
   }

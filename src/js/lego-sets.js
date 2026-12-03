@@ -1,17 +1,27 @@
 // Готовые наборы Lego: что и сколько печатать. Детали задаются типом (part),
 // шириной и высотой в ячейках (w — вдоль X, h — вдоль Y) и количеством.
-// Наборы не привязаны к цвету: STL бесцветный, цвет выбирается в слайсере.
+// У домика и машинки состав не пишется рукой — он получается из сборки, поэтому сборка
+// всегда использует все детали набора ровно по одному разу.
+// Наборы не привязаны к цвету: STL бесцветный, цвет выбирается в слайсере. Роль детали
+// в сборке (стена, крыша, колесо) — подсказка, каким цветом печатать, и цвет в анимации.
 
 export const LEGO_PART_LABELS = {
   brick: 'Кирпич',
   plate: 'Пластина',
   baseplate: 'Основание',
+  slope: 'Скат',
+  axle: 'Кирпич-ось',
+  wheel: 'Колесо',
 };
+
+// Детали, у которых размер в названии — «ширина×высота» поля (у кирпичей — «строки×столбцы»).
+const FIELD_SIZED = new Set(['baseplate', 'slope', 'axle']);
 
 // Для кирпичей и пластин название как у LEGO — «строки×столбцы» (2×4),
 // для основания — «ширина×высота» (8×8).
 export function legoSetItemLabel(item) {
-  const size = item.part === 'baseplate' ? `${item.w}×${item.h}` : `${item.h}×${item.w}`;
+  if (item.part === 'wheel') return LEGO_PART_LABELS.wheel;
+  const size = FIELD_SIZED.has(item.part) ? `${item.w}×${item.h}` : `${item.h}×${item.w}`;
   return `${LEGO_PART_LABELS[item.part] || item.part} ${size}`;
 }
 
@@ -27,87 +37,473 @@ export function legoSetHasAssembly(set) {
   return Array.isArray(set.assembly) && set.assembly.length > 0;
 }
 
-// Полная сборка домика: все 113 деталей набора. Это высокая башня 8×8:
-// 5 сплошных слоёв кирпичей, 2 слоя 1×N, две крышки из пластин и труба.
-// Каждый слой опирается на предыдущий; все детали используются ровно один раз.
-function houseAssembly() {
-  const steps = [{ part: 'baseplate', w: 8, h: 8, x: 0, y: 0, z: 0 }];
-  let z = 2;
-  // 5 слоёв: по три полосы 2×4 и одна полоса 2×2.
-  for (let layer = 0; layer < 5; layer++) {
-    for (const y of [0, 2, 4]) {
-      for (const x of [0, 4]) steps.push({ part: 'brick', w: 4, h: 2, x, y, z });
-    }
-    for (const x of [0, 2, 4, 6]) steps.push({ part: 'brick', w: 2, h: 2, x, y: 6, z });
-    z += 9.6;
-  }
-  // Слой 1×N: пять рядов 1×6 + 1×2 и три ряда по две 1×4.
-  for (let y = 0; y < 5; y++) {
-    steps.push({ part: 'brick', w: 6, h: 1, x: 0, y, z });
-    steps.push({ part: 'brick', w: 2, h: 1, x: 6, y, z });
-  }
-  for (let y = 5; y < 8; y++) {
-    for (const x of [0, 4]) steps.push({ part: 'brick', w: 4, h: 1, x, y, z });
-  }
-  z += 9.6;
-  // Слой 1×N: шесть рядов 1×4, ряд с 1×4+1×2+1×2 и ряд с 1×2+1×1.
-  for (let y = 0; y < 6; y++) {
-    for (const x of [0, 4]) steps.push({ part: 'brick', w: 4, h: 1, x, y, z });
-  }
-  steps.push({ part: 'brick', w: 4, h: 1, x: 0, y: 6, z });
-  steps.push({ part: 'brick', w: 2, h: 1, x: 4, y: 6, z });
-  steps.push({ part: 'brick', w: 2, h: 1, x: 6, y: 6, z });
-  steps.push({ part: 'brick', w: 2, h: 1, x: 0, y: 7, z });
-  for (let x = 2; x < 8; x++) steps.push({ part: 'brick', w: 1, h: 1, x, y: 7, z });
-  z += 9.6;
-  // Крышка: полный слой из восьми 2×4 и частичный из двух 2×4 и десяти 2×2.
-  for (const y of [0, 2, 4, 6]) {
-    for (const x of [0, 4]) steps.push({ part: 'plate', w: 4, h: 2, x, y, z });
-  }
-  z += 3.2;
-  for (const x of [0, 4]) steps.push({ part: 'plate', w: 4, h: 2, x, y: 0, z });
-  for (const y of [2, 4]) {
-    for (const x of [0, 2, 4, 6]) steps.push({ part: 'plate', w: 2, h: 2, x, y, z });
-  }
-  for (const x of [0, 2]) steps.push({ part: 'plate', w: 2, h: 2, x, y: 6, z });
-  z += 3.2;
-  // Труба из оставшихся 1×6, 1×4 и двух 1×2.
-  steps.push({ part: 'brick', w: 6, h: 1, x: 0, y: 2, z });
-  z += 9.6;
-  steps.push({ part: 'brick', w: 4, h: 1, x: 0, y: 2, z });
-  z += 9.6;
-  steps.push({ part: 'brick', w: 2, h: 1, x: 0, y: 2, z });
-  steps.push({ part: 'brick', w: 2, h: 1, x: 2, y: 2, z });
-  return steps;
+// Размеры деталей по умолчанию, мм; шаг ячеек всегда 8 мм, высота пластины в скрипте задана жёстко.
+export const LEGO_DEFAULT_HEIGHTS = Object.freeze({ brick: 9.6, plate: 3.2, base: 2.0, axleStud: 3.2, wheel: 24 });
+
+// Те же размеры по текущим настройкам детали. Если пользователь поменял высоту корпуса
+// или толщину основания, сборку нужно пересчитать — иначе детали повиснут или утонут.
+export function legoHeights(params) {
+  return {
+    brick: params.body_height,
+    plate: LEGO_DEFAULT_HEIGHTS.plate,
+    base: params.baseplate_thickness,
+    axleStud: params.side_stud_length,
+    wheel: params.wheel_diameter,
+  };
 }
 
-// Полная сборка машинки: все 34 детали. Кузов 10×4, три слоя и четыре
-// одиночных кирпичика сверху; каждый слой лежит на предыдущем.
-function carAssembly() {
-  const steps = [];
-  for (const y of [0, 2]) {
-    for (const x of [0, 4]) steps.push({ part: 'plate', w: 4, h: 2, x, y, z: 0 });
-    steps.push({ part: 'plate', w: 2, h: 2, x: 8, y, z: 0 });
-  }
-  for (const z of [3.2, 12.8]) {
-    for (const y of [0, 2]) {
-      for (const x of [0, 4]) steps.push({ part: 'brick', w: 4, h: 2, x, y, z });
-      steps.push({ part: 'brick', w: 2, h: 2, x: 8, y, z });
-    }
-  }
-  for (const y of [0, 1]) {
-    for (const x of [0, 4]) steps.push({ part: 'brick', w: 4, h: 1, x, y, z: 22.4 });
-  }
-  for (const x of [0, 2, 4, 6]) steps.push({ part: 'brick', w: 2, h: 2, x, y: 2, z: 22.4 });
-  for (let y = 0; y < 4; y++) steps.push({ part: 'brick', w: 2, h: 1, x: 8, y, z: 22.4 });
-  for (const [x, y] of [[0, 0], [9, 0], [0, 3], [9, 3]]) {
-    steps.push({ part: 'brick', w: 1, h: 1, x, y, z: 32.0 });
-  }
-  return steps;
+// Шаги сборки набора под переданные размеры. У наборов без сборки — null.
+export function buildSetAssembly(set, heights = LEGO_DEFAULT_HEIGHTS) {
+  if (!legoSetHasAssembly(set)) return null;
+  return set.build ? set.build(heights) : set.assembly;
 }
 
-const HOUSE_ASSEMBLY = houseAssembly();
-const CAR_ASSEMBLY = carAssembly();
+// Роль детали в сборке: чем она является, каким цветом печатать (он же — цвет в анимации).
+export const LEGO_ROLES = {
+  base:      { label: 'основание',       color: '#237841', name: 'зелёный' },
+  wall:      { label: 'стены',           color: '#f2cd37', name: 'жёлтый' },
+  trim:      { label: 'обвязка проёмов', color: '#f4f4f4', name: 'белый' },
+  door:      { label: 'дверь',           color: '#7b4f2a', name: 'коричневый' },
+  glass:     { label: 'окна и стёкла',   color: '#a8d8ea', name: 'голубой' },
+  roof:      { label: 'крыша',           color: '#c4281c', name: 'красный' },
+  ridge:     { label: 'конёк',           color: '#8e1b13', name: 'тёмно-красный' },
+  chimney:   { label: 'труба',           color: '#7a7d7f', name: 'серый' },
+  path:      { label: 'дорожка',         color: '#a0a5a9', name: 'светло-серый' },
+  body:      { label: 'кузов',           color: '#c4281c', name: 'красный' },
+  deck:      { label: 'капот и багажник', color: '#f4f4f4', name: 'белый' },
+  bumper:    { label: 'бамперы',         color: '#a0a5a9', name: 'светло-серый' },
+  headlight: { label: 'фары',            color: '#f8e29a', name: 'песочный' },
+  taillight: { label: 'задние фары',     color: '#f08f1c', name: 'оранжевый' },
+  wheel:     { label: 'колёса',          color: '#1b2a34', name: 'чёрный' },
+};
+
+// Подсказка для печати: роли сборки, сгруппированные по цвету («стены — жёлтый; крыша — красный»).
+export function legoSetColorGuide(steps) {
+  const paints = new Map(); // цвет → назначение
+  for (const step of steps) {
+    const role = LEGO_ROLES[step.role];
+    if (!role) continue;
+    if (!paints.has(role.name)) paints.set(role.name, new Set());
+    paints.get(role.name).add(role.label);
+  }
+  return [...paints].map(([name, labels]) => `${[...labels].join(' и ')} — ${name}`).join('; ');
+}
+
+const PITCH = 8; // шаг ячеек, мм
+
+// Куда повёрнута деталь: rot — против часовой стрелки, если смотреть сверху. Низ ската
+// и боковой шип оси «смотрят» на −Y, поэтому поворот 0 ставит их на −Y, 90 — на +X и т. д.
+// Основание детали после поворота: размеры и точка начала координат STL относительно
+// левого нижнего угла повёрнутого основания, в ячейках.
+function turned(w, h, rot) {
+  const r = ((rot % 360) + 360) % 360;
+  if (r === 90) return { w: h, h: w, dx: h, dy: 0 };
+  if (r === 180) return { w, h, dx: w, dy: h };
+  if (r === 270) return { w: h, h: w, dx: 0, dy: w };
+  if (r !== 0) throw new Error(`Поворот детали должен быть кратен 90°, получено ${rot}`);
+  return { w, h, dx: 0, dy: 0 };
+}
+
+// Положение детали в модели. orig — куда встаёт начало координат STL (мм); rot — поворот
+// вокруг вертикали (градусы); tilt — наклон вокруг оси X, чтобы поставить деталь на ребро.
+// В шаге (x, y) — левый нижний угол уже повёрнутого основания в ячейках, z — низ в мм.
+// Исключение — колесо: в STL оно лежит диском, поэтому в шаге x — центр, y — внутренний
+// торец (открытая сторона, которой оно надевается на шип), z — центр по высоте.
+export function legoStepPose(step, heights = LEGO_DEFAULT_HEIGHTS) {
+  const rot = ((step.rot || 0) % 360 + 360) % 360;
+  if (step.part === 'wheel') {
+    const radius = heights.wheel / 2;
+    const rad = rot * Math.PI / 180;
+    return {
+      x: step.x * PITCH - radius * Math.cos(rad),
+      y: step.y * PITCH - radius * Math.sin(rad),
+      z: step.z - radius,
+      rot,
+      tilt: 90,
+    };
+  }
+  const t = turned(step.w, step.h, rot);
+  return { x: (step.x + t.dx) * PITCH, y: (step.y + t.dy) * PITCH, z: step.z, rot, tilt: 0 };
+}
+
+// Габарит детали в модели (мм): параллелепипед вокруг тела без верхних шипов.
+export function legoStepBox(step, heights = LEGO_DEFAULT_HEIGHTS) {
+  if (step.part === 'wheel') {
+    const radius = heights.wheel / 2;
+    const inner = step.y * PITCH;
+    const outer = inner + (step.rot % 360 === 180 ? 1 : -1) * (heights.brick + 1.7);
+    return { x0: step.x * PITCH - radius, x1: step.x * PITCH + radius,
+      y0: Math.min(inner, outer), y1: Math.max(inner, outer), z0: step.z - radius, z1: step.z + radius };
+  }
+  const t = turned(step.w, step.h, step.rot || 0);
+  const height = { brick: heights.brick, plate: heights.plate, baseplate: heights.base, slope: heights.brick, axle: heights.brick }[step.part];
+  return {
+    x0: step.x * PITCH, x1: (step.x + t.w) * PITCH,
+    y0: step.y * PITCH, y1: (step.y + t.h) * PITCH,
+    z0: step.z, z1: step.z + height,
+  };
+}
+
+// Ячейки детали (в ячейках модели), на которых есть шип: у ската передний ряд без шипов.
+function studCells(step) {
+  const t = turned(step.w, step.h, step.rot || 0);
+  const cells = [];
+  for (let i = 0; i < t.w; i++) {
+    for (let j = 0; j < t.h; j++) {
+      const r = (step.rot || 0) % 360;
+      const front = r === 0 ? j === 0 : r === 180 ? j === t.h - 1 : r === 90 ? i === t.w - 1 : i === 0;
+      if (step.part === 'slope' && front) continue;
+      cells.push([step.x + i, step.y + j]);
+    }
+  }
+  return cells;
+}
+
+// Валидатор сборки: проверяет, что модель физически собирается, и возвращает список проблем
+// (пустой — всё в порядке). Правила:
+//  — детали не пересекаются (колесо и его ось не в счёт: шип входит в трубку);
+//  — каждая деталь крепится шипом: стоит на шипе детали снизу, держит деталь сверху
+//    либо (колесо) надета на боковой шип оси; «висящих» деталей быть не должно;
+//  — все детали связаны в одну конструкцию, и что-то стоит на земле;
+//  — повороты кратны 90°, координаты не отрицательные, состав набора совпадает со сборкой.
+export function legoValidateAssembly(steps, heights = LEGO_DEFAULT_HEIGHTS) {
+  const problems = [];
+  const boxes = steps.map(step => legoStepBox(step, heights));
+  const near = (a, b) => Math.abs(a - b) < 0.01;
+  const studs = steps.map(studCells);
+  const parent = steps.map((_, i) => i);
+  const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const union = (i, j) => { parent[find(i)] = find(j); };
+  const name = i => `#${i + 1} ${LEGO_PART_LABELS[steps[i].part] || steps[i].part} ${steps[i].w}×${steps[i].h} (${steps[i].role})`;
+  const touches = (a, b) => a.x0 < b.x1 - 1e-6 && b.x0 < a.x1 - 1e-6 && a.y0 < b.y1 - 1e-6 && b.y0 < a.y1 - 1e-6 && a.z0 < b.z1 - 1e-6 && b.z0 < a.z1 - 1e-6;
+  const linked = steps.map(() => 0);
+
+  steps.forEach((step, i) => {
+    if (!LEGO_PART_LABELS[step.part]) problems.push(`${name(i)}: неизвестный тип детали`);
+    if ((step.rot || 0) % 90 !== 0) problems.push(`${name(i)}: поворот не кратен 90°`);
+    if (step.x < 0 || step.y < 0 || step.z < -1e-9) problems.push(`${name(i)}: отрицательные координаты`);
+  });
+
+  for (let i = 0; i < steps.length; i++) {
+    for (let j = i + 1; j < steps.length; j++) {
+      // Колесо стоит с зазором от оси и проверяется отдельно; с остальными деталями — как все.
+      if (steps[i].part === 'wheel' && steps[j].part === 'axle') continue;
+      if (steps[j].part === 'wheel' && steps[i].part === 'axle') continue;
+      if (touches(boxes[i], boxes[j])) problems.push(`${name(i)} и ${name(j)}: пересекаются`);
+    }
+  }
+
+  // Колесо надето на шип: центр совпадает с шипом оси по ширине и высоте, открытой стороной
+  // повёрнуто к оси и отстоит от её стенки меньше чем на миллиметр.
+  steps.forEach((w, i) => {
+    if (w.part !== 'wheel') return;
+    const mounted = steps.some((ax, j) => {
+      if (ax.part !== 'axle' || (w.rot || 0) % 360 !== (ax.rot || 0) % 360) return false;
+      const outward = (ax.rot || 0) % 360 === 180 ? 1 : -1;
+      const face = (outward > 0 ? ax.y + ax.h : ax.y) * PITCH;
+      const gap = (w.y * PITCH - face) * outward;
+      if (!(near(w.x * PITCH, (ax.x + ax.w / 2) * PITCH) && near(w.z, ax.z + heights.brick / 2) && gap > 0 && gap < 1)) return false;
+      union(i, j);
+      linked[i]++; linked[j]++;
+      return true;
+    });
+    if (!mounted) problems.push(`${name(i)}: колесо не надето на шип оси`);
+  });
+
+  // Крепление по шипам: деталь сверху стоит на шипах детали снизу.
+  for (let i = 0; i < steps.length; i++) {
+    if (steps[i].part === 'wheel') continue;
+    const upper = steps[i];
+    for (let j = 0; j < steps.length; j++) {
+      if (i === j || steps[j].part === 'wheel') continue;
+      if (!near(boxes[j].z1, boxes[i].z0)) continue; // j снизу, i сверху
+      const held = studs[j].some(([cx, cy]) => (cx + 0.5) * PITCH > boxes[i].x0 && (cx + 0.5) * PITCH < boxes[i].x1
+        && (cy + 0.5) * PITCH > boxes[i].y0 && (cy + 0.5) * PITCH < boxes[i].y1);
+      if (held) { union(i, j); linked[i]++; linked[j]++; }
+    }
+  }
+  steps.forEach((step, i) => {
+    if (linked[i] === 0) problems.push(`${name(i)}: висит в воздухе — не на чем и не под чем крепиться`);
+  });
+  if (steps.length && new Set(steps.map((_, i) => find(i))).size > 1) problems.push('Сборка распадается на несколько не связанных частей');
+  if (!steps.some((_, i) => near(boxes[i].z0, 0))) problems.push('Ни одна деталь не стоит на земле');
+  return problems;
+}
+
+// Один шаг сборки: деталь, поставленная на своё место.
+class Assembly {
+  constructor(heights) {
+    this.h = heights;
+    this.steps = [];
+    this.stageName = '';
+  }
+
+  // Этап — имя для строки прогресса («стены», «крыша»); присваивается всем дальнейшим деталям.
+  stage(name) {
+    this.stageName = name;
+  }
+
+  // w, h — размеры детали в ячейках ДО поворота; x, y — куда встаёт левый нижний угол
+  // уже повёрнутого основания; z — низ, мм. role — роль из LEGO_ROLES.
+  add(part, w, h, x, y, z, { rot = 0, role = 'wall' } = {}) {
+    this.steps.push({ part, w, h, x, y, z, rot, role, stage: this.stageName });
+  }
+
+  // Кирпич длиной len вдоль X (axis 'x') или вдоль Y (axis 'y'), начиная с клетки from.
+  run(part, len, axis, fixed, from, z, options) {
+    if (axis === 'x') this.add(part, len, 1, from, fixed, z, options);
+    else this.add(part, len, 1, fixed, from, z, { ...options, rot: 90 });
+  }
+}
+
+// Разбить отрезок стены длиной n на детали 4, 3, 2 и (если без него нельзя) 1. Шов нельзя
+// класть на позицию из forbidden (перевязка с нижним рядом, перемычка над проёмом), и каждая
+// деталь должна хоть одной клеткой стоять на опоре — supported[i] говорит, есть ли она под клеткой i.
+// Из допустимых вариантов берётся тот, где меньше деталей, а при равенстве — меньше единичек.
+function splitCourse(n, forbidden, supported) {
+  const solve = useSupport => {
+    const best = Array.from({ length: n + 1 }, () => null);
+    best[0] = { pieces: 0, ones: 0, len: 0 };
+    for (let i = 1; i <= n; i++) {
+      for (const len of [4, 3, 2, 1]) {
+        const j = i - len;
+        if (j < 0 || !best[j]) continue;
+        if (j > 0 && forbidden.has(j)) continue;
+        if (useSupport && !supported.slice(j, i).some(Boolean)) continue;
+        const candidate = { pieces: best[j].pieces + 1, ones: best[j].ones + (len === 1 ? 1 : 0), len };
+        const current = best[i];
+        if (!current || candidate.pieces < current.pieces
+          || (candidate.pieces === current.pieces && candidate.ones < current.ones)) best[i] = candidate;
+      }
+    }
+    if (!best[n]) return null;
+    const lens = [];
+    for (let i = n; i > 0; i -= best[i].len) lens.unshift(best[i].len);
+    return lens;
+  };
+  return solve(true) || solve(false);
+}
+
+// Стены толщиной в одну ячейку по рядам с перевязкой швов. Чётный ряд: углы принадлежат
+// продольным стенам (front/back), нечётный — торцевым (left/right), так угол связывается.
+// Проёмы пропускаются; над ними детали кладутся перемычками (шов над проёмом запрещён).
+// Проём: { wall, from, to, rows: [первый, последний], role, trim } — клетки from..to-1 вдоль
+// стены; role — чем заполнить (дверь, стекло); trim: true — детали стены прямо под проёмом
+// и прямо над ним (подоконник и перемычка) становятся обвязкой другого цвета.
+function buildWalls(b, { x0, y0, w, d, courses, openings, role = 'wall', stage }) {
+  b.stage(stage);
+  // Стена: вдоль какой оси идёт и на какой линии стоит.
+  const walls = {
+    front: { axis: 'x', line: y0 },
+    back: { axis: 'x', line: y0 + d - 1 },
+    left: { axis: 'y', line: x0 },
+    right: { axis: 'y', line: x0 + w - 1 },
+  };
+  const holeAt = (name, row, cell) => openings.some(o => o.wall === name && o.from <= cell && cell < o.to && o.rows[0] <= row && row <= o.rows[1]);
+  // Швы предыдущего ряда каждой стены (в клетках дома) — их нельзя повторять в следующем.
+  const seams = { front: new Set(), back: new Set(), left: new Set(), right: new Set() };
+
+  for (let row = 0; row < courses; row++) {
+    const z = b.h.base + row * b.h.brick;
+    const cornersToX = row % 2 === 0;
+    for (const [name, wall] of Object.entries(walls)) {
+      const owns = (wall.axis === 'x') === cornersToX;
+      const lo = (wall.axis === 'x' ? x0 : y0) + (owns ? 0 : 1);
+      const hi = (wall.axis === 'x' ? x0 + w : y0 + d) - (owns ? 0 : 1);
+
+      // Отрезки сплошных клеток этого ряда (между проёмами).
+      const runs = [];
+      for (let c = lo; c < hi; c++) {
+        if (holeAt(name, row, c)) continue;
+        const last = runs[runs.length - 1];
+        if (last && last[1] === c) last[1] = c + 1;
+        else runs.push([c, c + 1]);
+      }
+
+      const newSeams = new Set();
+      for (const [a, e] of runs) {
+        const supported = Array.from({ length: e - a }, (_, i) => !holeAt(name, row - 1, a + i));
+        const forbidden = new Set([...seams[name]].filter(p => p > a && p < e).map(p => p - a));
+        let at = a;
+        newSeams.add(at);
+        for (const len of splitCourse(e - a, forbidden, supported)) {
+          b.run('brick', len, wall.axis, wall.line, at, z, { role: trimRole(openings, name, row, at, at + len) ? 'trim' : role });
+          at += len;
+          newSeams.add(at);
+        }
+      }
+      seams[name] = newSeams;
+
+      // Заполнение проёмов этого ряда (дверь, стёкла) — по детали на ряд.
+      for (const o of openings) {
+        if (o.wall === name && o.rows[0] <= row && row <= o.rows[1]) b.run('brick', o.to - o.from, wall.axis, wall.line, o.from, z, { role: o.role });
+      }
+    }
+  }
+}
+
+// Деталь стены [from, to) на ряду row — обвязка, если она стоит прямо под проёмом
+// или прямо над ним (рядом с проёмом по горизонтали стена остаётся своего цвета —
+// иначе на маленьком фасаде почти все кирпичи станут обвязкой).
+function trimRole(openings, name, row, from, to) {
+  return openings.some(o => o.wall === name && o.trim
+    && o.from < to && from < o.to
+    && ((o.rows[0] <= row + 1 && row + 1 <= o.rows[1]) || (o.rows[0] <= row - 1 && row - 1 <= o.rows[1])));
+}
+
+// Домик 8×6 на основании 8×8: пять рядов стен в перевязку, дверь, четыре окна и два чердачных,
+// двускатная крыша из скатов (два яруса, гребень из пластин) и труба. Перед дверью дорожка.
+// Проёмы во всю ширину между столбами в две клетки: тогда стена делится на кирпичи 1×2…1×4,
+// а не рассыпается на одиночные.
+function houseAssembly(h) {
+  const b = new Assembly(h);
+  const X0 = 0, Y0 = 2, W = 8, D = 6, COURSES = 5;
+  const DOOR = 5; // дверь в клетках DOOR..DOOR+1
+
+  b.stage('основание');
+  b.add('baseplate', 8, 8, 0, 0, 0, { role: 'base' });
+  b.add('plate', 2, 1, DOOR, 0, h.base, { role: 'path' });
+  b.add('plate', 2, 1, DOOR, 1, h.base, { role: 'path' });
+
+  const glass = { rows: [1, 2], role: 'glass', trim: true };
+  buildWalls(b, {
+    x0: X0, y0: Y0, w: W, d: D, courses: COURSES,
+    stage: 'стены, окна и дверь',
+    openings: [
+      { wall: 'front', from: DOOR, to: DOOR + 2, rows: [0, 3], role: 'door' },
+      { wall: 'front', from: 1, to: 3, ...glass },
+      { wall: 'back', from: 3, to: 5, ...glass },
+      // Боковые окна — ближе к переднему краю: у заднего угла остаётся столб в две клетки.
+      { wall: 'left', from: Y0 + 1, to: Y0 + 3, ...glass },
+      { wall: 'right', from: Y0 + 1, to: Y0 + 3, ...glass },
+    ],
+  });
+
+  // Крыша. Скат занимает две клетки в глубину: передняя срезана под 45°, задняя ровная,
+  // на ней стоит следующий ярус. Каждый ярус сдвигается к середине на клетку.
+  const top = h.base + COURSES * h.brick; // верх стен
+  b.stage('крыша');
+  for (const x of [0, 2, 4, 6]) {
+    b.add('slope', 2, 2, x, Y0, top, { role: 'roof' }); // передний скат, подъём к середине
+    b.add('slope', 2, 2, x, Y0 + D - 2, top, { rot: 180, role: 'roof' }); // задний скат
+  }
+  // Щипцы (торцы под крышей) — по голубому кирпичу: выходит чердачное окно.
+  for (const x of [X0, X0 + W - 1]) b.run('brick', 2, 'y', x, Y0 + 2, top, { role: 'glass' });
+  for (const x of [0, 2, 4, 6]) {
+    b.add('slope', 2, 2, x, Y0 + 1, top + h.brick, { role: 'roof' });
+    b.add('slope', 2, 2, x, Y0 + D - 3, top + h.brick, { rot: 180, role: 'roof' });
+  }
+  const ridge = top + 2 * h.brick;
+  // Конёк — две пластины потемнее: закрывают плоскую верхушку и зрительно завершают крышу.
+  b.add('plate', 4, 2, 0, Y0 + 2, ridge, { role: 'ridge' });
+  b.add('plate', 4, 2, 4, Y0 + 2, ridge, { role: 'ridge' });
+
+  // Труба на коньке: два кирпича и широкая шляпка.
+  b.stage('труба');
+  const chimneyZ = ridge + h.plate;
+  b.add('brick', 1, 1, 5, Y0 + 2, chimneyZ, { role: 'chimney' });
+  b.add('brick', 1, 1, 5, Y0 + 2, chimneyZ + h.brick, { role: 'chimney' });
+  b.add('plate', 2, 2, 4.5, Y0 + 1.5, chimneyZ + 2 * h.brick, { role: 'chimney' });
+  return b.steps;
+}
+
+// Развернуть сборку на 180° вокруг вертикали: (x2, y2) — удвоенные координаты центра поворота
+// в ячейках. Так перед машинки оказывается со стороны +X — её видно в исходном ракурсе камеры.
+function turnedAround(steps, x2, y2) {
+  return steps.map(step => {
+    const rot = ((step.rot || 0) + 180) % 360;
+    if (step.part === 'wheel') return { ...step, x: x2 - step.x, y: y2 - step.y, rot };
+    const t = turned(step.w, step.h, step.rot || 0);
+    return { ...step, x: x2 - step.x - t.w, y: y2 - step.y - t.h, rot };
+  });
+}
+
+// Машинка 12×4 на четырёх колёсах: колёса надеты на боковые шипы кирпичей-осей, над ними
+// кузов с наклонным носом, плита-пояс с бамперами и фарами, кабина со стёклами и скатами
+// вместо лобового и заднего стекла, крыша из пластины.
+function carAssembly(h) {
+  const b = new Assembly(h);
+  const X0 = 1, Y0 = 1; // кузов: клетки [X0, X0+12) × [Y0, Y0+4), перед слева
+  const LEN = 12, WID = 4;
+  const GAP = 0.3; // зазор между колесом и стенкой кузова, мм
+
+  const radius = h.wheel / 2;
+  // Шип оси — на середине высоты кирпича. Чтобы колесо стояло на земле, его центр (и шип)
+  // должен быть на высоте радиуса: отсюда низ кирпичей-осей.
+  const axleZ = radius - h.brick / 2;
+  const deckZ = axleZ + h.brick;
+  const cabinZ = deckZ + h.plate;
+  const roofZ = cabinZ + h.brick;
+
+  // Кирпичи-оси: по одному в переднем и заднем углу с каждой стороны, шипом наружу.
+  // rot 0 — шип на −Y (ряд Y0), rot 180 — на +Y (ряд Y0 + 3).
+  const axles = [[2, 0, 0], [8, 0, 0], [2, WID - 1, 180], [8, WID - 1, 180]];
+
+  // Колёса встают первыми: стоят на земле, дальше в них «вставляются» оси с кузовом.
+  b.stage('колёса');
+  for (const [ax, row, rot] of axles) {
+    const face = rot === 0 ? (Y0 + row) * PITCH - GAP : (Y0 + row + 1) * PITCH + GAP;
+    // Колесо: x — центр (середина кирпича-оси), y — внутренний торец, z — центр.
+    b.add('wheel', 3, 2, X0 + ax + 1, face / PITCH, radius, { rot, role: 'wheel' });
+  }
+
+  // Нижний слой кузова: кирпичи-оси по углам, между ними кирпичи, спереди — два ската носом.
+  b.stage('оси и кузов');
+  for (const [ax, row, rot] of axles) b.add('axle', 2, 1, X0 + ax, Y0 + row, axleZ, { rot, role: 'body' });
+  for (const y of [Y0, Y0 + 2]) b.add('slope', 2, 2, X0, y, axleZ, { rot: 270, role: 'body' }); // нос: подъём к кабине
+  for (const x of [2, 6]) b.add('brick', 4, 2, X0 + x, Y0 + 1, axleZ, { role: 'body' });
+  b.add('brick', 2, 2, X0 + 10, Y0 + 1, axleZ, { role: 'body' });
+  for (const y of [Y0, Y0 + 3]) {
+    b.add('brick', 4, 1, X0 + 4, y, axleZ, { role: 'body' });
+    b.add('brick', 2, 1, X0 + 10, y, axleZ, { role: 'body' });
+  }
+
+  // Пояс из пластин. Бамперы — серые пластины 2×2: наполовину на кирпиче, наполовину на ровной
+  // ячейке ската, они связывают нос (и корму) с кузовом по шипам. Фары — на углах скатов:
+  // над скошенной ячейкой шипов нет, там деталь повисла бы. Остальное — светлые капот и багажник.
+  b.stage('капот и фары');
+  b.add('plate', 2, 2, X0 + 1, Y0 + 1, deckZ, { role: 'bumper' });
+  b.add('plate', 4, 2, X0 + 3, Y0 + 1, deckZ, { role: 'deck' });
+  b.add('plate', 2, 2, X0 + 7, Y0 + 1, deckZ, { role: 'deck' });
+  b.add('plate', 2, 2, X0 + 9, Y0 + 1, deckZ, { role: 'bumper' });
+  for (const y of [Y0, Y0 + 3]) {
+    // Крайние ряды: пластины 1×4 перекрывают сразу ось и соседние кирпичи — иначе ось с колёсами
+    // и крайние кирпичи держались бы каждый на своей пластине, без связи с кузовом.
+    for (const x of [2, 7]) b.add('plate', 4, 1, X0 + x, y, deckZ, { role: 'deck' });
+    b.add('plate', 1, 1, X0 + 6, y, deckZ, { role: 'deck' });
+    b.add('plate', 1, 1, X0 + 1, y, deckZ, { role: 'headlight' });
+    b.add('plate', 1, 1, X0 + 11, y, deckZ, { role: 'taillight' });
+  }
+
+  // Кабина: скаты вместо лобового и заднего стекла, по бокам стёкла, сверху крыша.
+  b.stage('кабина');
+  for (const y of [Y0 + 1, Y0 + 2]) {
+    b.add('slope', 1, 2, X0 + 4, y, cabinZ, { rot: 270, role: 'body' }); // лобовое: подъём к крыше
+    b.add('slope', 1, 2, X0 + 6, y, cabinZ, { rot: 90, role: 'body' }); // заднее
+  }
+  for (const y of [Y0, Y0 + 3]) for (const x of [4, 6]) b.add('brick', 2, 1, X0 + x, y, cabinZ, { role: 'glass' });
+  b.stage('крыша');
+  b.add('plate', 4, 2, X0 + 5, Y0, roofZ, { rot: 90, role: 'body' }); // 2×4: лежит на ровных частях скатов и стёклах
+  return turnedAround(b.steps, 2 * (X0 + LEN / 2), 2 * (Y0 + WID / 2));
+}
+
+// Состав набора по сборке: сколько каких деталей использовано, крупное впереди.
+function itemsFromAssembly(steps) {
+  const counts = new Map();
+  for (const step of steps) {
+    const key = `${step.part}|${step.w}x${step.h}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const order = Object.keys(LEGO_PART_LABELS);
+  return [...counts].map(([key, count]) => {
+    const [part, size] = key.split('|');
+    const [w, h] = size.split('x').map(Number);
+    return { part, w, h, count };
+  }).sort((a, b) => order.indexOf(a.part) - order.indexOf(b.part) || b.w * b.h - a.w * a.h || b.w - a.w);
+}
+
+const HOUSE_STEPS = houseAssembly(LEGO_DEFAULT_HEIGHTS);
+const CAR_STEPS = carAssembly(LEGO_DEFAULT_HEIGHTS);
 
 export const LEGO_SETS = [
   {
@@ -127,34 +523,18 @@ export const LEGO_SETS = [
   {
     id: 'house',
     name: 'Домик',
-    description: 'Полная сборка из всех 113 деталей: высокий дом-башня с крышей и трубой.',
-    items: [
-      { part: 'brick', w: 4, h: 2, count: 30 },
-      { part: 'brick', w: 2, h: 2, count: 20 },
-      { part: 'brick', w: 4, h: 1, count: 20 },
-      { part: 'brick', w: 6, h: 1, count: 6 },
-      { part: 'brick', w: 2, h: 1, count: 10 },
-      { part: 'brick', w: 1, h: 1, count: 6 },
-      { part: 'plate', w: 4, h: 2, count: 10 },
-      { part: 'plate', w: 2, h: 2, count: 10 },
-      { part: 'baseplate', w: 8, h: 8, count: 1 },
-    ],
-    assembly: HOUSE_ASSEMBLY,
+    description: 'Дом 8×6 на основании 8×8: стены в перевязку, дверь, четыре окна и два чердачных, двускатная крыша из скатов и труба.',
+    items: itemsFromAssembly(HOUSE_STEPS),
+    assembly: HOUSE_STEPS,
+    build: houseAssembly,
   },
   {
     id: 'car',
     name: 'Машинка',
-    description: 'Полная сборка из всех 34 деталей: крупный кузов 10×4 с четырьмя выступами сверху.',
-    items: [
-      { part: 'brick', w: 4, h: 2, count: 8 },
-      { part: 'brick', w: 2, h: 2, count: 8 },
-      { part: 'brick', w: 4, h: 1, count: 4 },
-      { part: 'brick', w: 2, h: 1, count: 4 },
-      { part: 'brick', w: 1, h: 1, count: 4 },
-      { part: 'plate', w: 4, h: 2, count: 4 },
-      { part: 'plate', w: 2, h: 2, count: 2 },
-    ],
-    assembly: CAR_ASSEMBLY,
+    description: 'Машинка 12×4 на четырёх колёсах: наклонный нос, бамперы, фары и кабина со стёклами. Колёса крутятся на боковых шипах.',
+    items: itemsFromAssembly(CAR_STEPS),
+    assembly: CAR_STEPS,
+    build: carAssembly,
   },
   {
     id: 'plates',
