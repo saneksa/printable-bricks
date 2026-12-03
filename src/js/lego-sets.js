@@ -272,11 +272,15 @@ export function legoValidateStrict(set, steps, params) {
     inventory.set(key(s), (inventory.get(key(s)) || 0) - 1);
   }
   if ([...inventory.values()].some(n => n !== 0)) errors.push('Состав набора не совпадает со сборкой');
-  if (steps[0].part !== 'baseplate' || Math.abs(steps[0].z) > 0.01 || steps.slice(1).some(s => s.part === 'baseplate')) {
+  // Основание обязательно, только если оно есть в составе набора. Машинка стоит
+  // на колёсах и печатается без зелёной подставки.
+  const hasBaseplate = set.items.some(item => item.part === 'baseplate');
+  if (hasBaseplate && (steps[0].part !== 'baseplate' || Math.abs(steps[0].z) > 0.01 || steps.slice(1).some(s => s.part === 'baseplate'))) {
     errors.push('Нужно одно основание на земле первым шагом');
     return errors;
   }
   const boxes = steps.map(s => legoStepBox(s, heights));
+  if (!steps.some((_, i) => Math.abs(boxes[i].z0) < 0.01)) errors.push('Ни одна деталь не стоит на земле');
   const overlap = (a0, a1, b0, b1) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
   const usedAxles = new Set();
   for (let i = 1; i < steps.length; i++) {
@@ -655,14 +659,15 @@ function strictHouseAssembly(h) {
   return b.steps;
 }
 
-// Машинка на демонстрационной подставке; колёса надвигаются на оси сбоку.
+// Машинка без подставки: корпус стоит на колёсах, зелёное основание не печатается.
+// Нижние пластины подняты ровно настолько, чтобы колёса касались земли (z = 0).
 function strictCarAssembly(h) {
   const b = new Assembly(h);
   const y = 2;
-  b.stage('подставка');
-  b.add('baseplate', 12, 4, 0, y, 0, { role: 'base' });
-  for (let row = 0; row < 2; row++) b.add('plate', 12, 4, 0, y, h.base + row * h.plate, { role: 'deck' });
-  const body = h.base + 2 * h.plate;
+  const lift = Math.max(0, h.wheel / 2 - h.brick / 2 - 2 * h.plate);
+  b.stage('шасси');
+  for (let row = 0; row < 2; row++) b.add('plate', 12, 4, 0, y, lift + row * h.plate, { role: 'deck' });
+  const body = lift + 2 * h.plate;
   b.stage('кузов и оси');
   b.add('brick', 12, 2, 0, y + 1, body, { role: 'body' });
   for (const side of [0, 3]) {
@@ -756,7 +761,7 @@ export const LEGO_SETS = [
   {
     id: 'car',
     name: 'Машинка',
-    description: 'Машинка 12×4 на подставке: кузов, кабина и четыре колеса на боковых шипах.',
+    description: 'Машинка 12×4 без подставки: кузов, кабина и четыре колеса на боковых шипах.',
     items: itemsFromAssembly(CAR_STEPS),
     assembly: CAR_STEPS,
     build: strictCarAssembly,

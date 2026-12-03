@@ -197,7 +197,7 @@ check('все пресеты — прямоугольные и непустые'
   check('наборы Lego: сборка пересчитывается под другие высоты детали и остаётся корректной',
     tallHouse.length === assemblySets[0].assembly.length && tallHouse[1].z === 3 && tallHouse[2].z === 3
     && eq(ls.legoValidateAssembly(tallHouse, big), []) && eq(ls.legoValidateAssembly(tallCar, big), [])
-    && tallCar.filter(s => s.part === 'wheel').every(s => Math.abs(s.z - (big.base + 2 * big.plate + big.brick / 2)) < 1e-9)
+    && tallCar.filter(s => s.part === 'wheel').every(s => Math.abs(s.z - big.wheel / 2) < 1e-9)
     && tallGiraffe.length === giraffe.assembly.length && eq(ls.legoValidateAssembly(tallGiraffe, big), []));
   // Для жирафа действуют более строгие правила, чем у общего валидатора: каждая
   // деталь (кроме основания) ставится сверху на >=2 шипа уже установленных деталей.
