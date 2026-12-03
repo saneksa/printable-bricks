@@ -930,17 +930,19 @@ async function startAssembly(set, button) {
   stopAssembly(true);
   setBuildToken++; // отменить незавершённый предпросмотр набора
   const token = ++assemblyToken;
-  // Сборка показывается обычным материалом: «скелет» на группе деталей не нужен.
+  // Сборка начинается с обычного вида; «скелет» можно включить сразу после
+  // создания группы деталей, не дожидаясь конца анимации.
   viewer.setSkeleton(false);
   $('btn-view-skeleton').classList.remove('button--active');
   $('btn-view-skeleton').setAttribute('aria-pressed', 'false');
-  $('btn-view-skeleton').disabled = true;
+  $('btn-view-skeleton').disabled = true; // пока строятся STL деталей
   button.disabled = true;
   setSetProgress(`Готовлю сборку «${set.name}»…`);
   try {
     const data = await buildAssemblyParts(set);
     if (token !== assemblyToken || activeId !== 'lego' || legoMode !== 'sets') return;
     viewer.setAssembly(data.instances);
+    $('btn-view-skeleton').disabled = false; // скелет доступен уже во время анимации
     viewer.revealAssemblyStep(0);
     const total = data.instances.length;
     setStatus(`<b>Сборка «${set.name}»</b> · весь набор, ${total} деталей`);

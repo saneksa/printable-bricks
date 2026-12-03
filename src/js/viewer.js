@@ -148,6 +148,34 @@ export class Viewer {
     return material;
   }
 
+  // Скелет сборки: детали становятся полупрозрачными, а их рёбра рисуются одним
+  // синим каркасом. Цветные рёбра обычного вида на это время прячем, чтобы
+  // вместо отдельных деталей читался скелет всей модели.
+  applyAssemblySkeleton(visible) {
+    for (const material of this.assemblyMaterials.values()) {
+      material.transparent = visible;
+      material.opacity = visible ? 0.18 : 1;
+      material.depthWrite = !visible;
+      material.side = visible ? THREE.DoubleSide : THREE.FrontSide;
+      material.needsUpdate = true;
+    }
+    for (const mesh of this.assemblyMeshes) {
+      mesh.castShadow = !visible;
+      mesh.receiveShadow = !visible;
+      if (mesh.userData.lines) mesh.userData.lines.visible = !visible;
+      if (visible) {
+        if (!mesh.userData.skeletonLines && mesh.userData.edges) {
+          mesh.userData.skeletonLines = new THREE.LineSegments(mesh.userData.edges, this.edgeMaterial);
+          mesh.add(mesh.userData.skeletonLines);
+        }
+        if (mesh.userData.skeletonLines) mesh.userData.skeletonLines.visible = true;
+      } else if (mesh.userData.skeletonLines) {
+        mesh.userData.skeletonLines.visible = false;
+      }
+    }
+    this.needsRender = true;
+  }
+
   // Показать сборку: instances — [{ stl, x, y, z, rot, tilt, color, step }] в координатах модели
   // (z вверх): x, y, z — куда встаёт начало координат STL, мм; rot — поворот вокруг вертикали,
   // tilt — наклон вокруг оси X (градусы); color — hex-строка; step — номер шага, на котором
@@ -174,6 +202,8 @@ export class Viewer {
       mesh.rotation.x = THREE.MathUtils.degToRad(inst.tilt || 0);
       const lines = new THREE.LineSegments(part.edges, this.assemblyLineMaterial(color)); // летит вместе с деталью
       mesh.add(lines);
+      mesh.userData.lines = lines;
+      mesh.userData.edges = part.edges;
       mesh.userData.target = mesh.position.clone();
       mesh.userData.rest = mesh.rotation.clone();
       mesh.castShadow = true;
@@ -193,6 +223,7 @@ export class Viewer {
     this.fitEnvironment(Math.max(size.x, size.y, size.z) / 2);
     this.userMoved = false;
     this.frame();
+    this.applyAssemblySkeleton(this.skeletonVisible);
     this.needsRender = true;
     return this.assemblyMeshes.length;
   }
@@ -386,6 +417,13 @@ export class Viewer {
 
   setSkeleton(visible) {
     this.skeletonVisible = !!visible;
+    // У сборки свои материалы и рёбра. Скрытую одиночную модель (раскладку набора
+    // на столе) в этом режиме не трогаем — иначе её линии проступают вокруг сборки.
+    if (this.assemblyMeshes.length) {
+      this.applyAssemblySkeleton(this.skeletonVisible);
+      this.needsRender = true;
+      return this.skeletonVisible;
+    }
     if (this.skeletonVisible) {
       // Полупрозрачный корпус: форма читается, а внутренние рёбра и полости просвечивают.
       this.material.transparent = true;
