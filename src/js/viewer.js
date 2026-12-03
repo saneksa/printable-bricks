@@ -243,6 +243,19 @@ export class Viewer {
     this.needsRender = true;
   }
 
+  // Убрать из вида текущую модель или сборку. Нужно при переключении вкладок:
+  // старая модель не должна оставаться в 3D, пока строится новая.
+  clearModel() {
+    this.clearAssembly();
+    if (this.mesh) {
+      this.scene.remove(this.mesh);
+      this.mesh.geometry.dispose();
+      this.mesh = null;
+    }
+    this.clearEdges();
+    this.needsRender = true;
+  }
+
   // Показать все детали с шагом <= step; новые «прилетают» из-за пределов модели.
   revealAssemblyStep(step) {
     const reduced = typeof window !== 'undefined' && window.matchMedia

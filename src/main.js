@@ -256,7 +256,7 @@ function applyRouteFromLocation() {
   const route = parseRoute(location.hash);
   if (!route || routeMatches(route)) return;
   applyRouteState(route);
-  switchModel(activeId, { route: false });
+  switchModel(activeId, { route: false, fresh: true });
 }
 
 // Нужна ли сетка активной модели для построения: у колеса формы на сетке нет.
@@ -288,12 +288,13 @@ function saveActive() {
 function renderNow() {
   const model = activeModel();
   if (!model) {
+    hideSpinner();
     setNotice('Скрипт железной дороги не загружен — выберите файл .scad в панели слева.');
     return;
   }
   // В режиме наборов одиночную деталь не строим: средняя колонка показывает набор.
   if (activeId === 'lego' && legoMode === 'sets') {
-    $('spinner').hidden = true;
+    hideSpinner();
     return;
   }
   const st = model.state;
@@ -301,15 +302,16 @@ function renderNow() {
   let defs;
   if (usesGrid(model)) {
     grid = trimGrid(st.grid);
-    if (!grid) { setNotice('Нарисуйте хотя бы одну ячейку.'); return; }
+    if (!grid) { hideSpinner(); setNotice('Нарисуйте хотя бы одну ячейку.'); return; }
   }
   try {
     defs = model.defs(st, grid);
   } catch (error) {
+    hideSpinner();
     setNotice(error.message);
     return;
   }
-  $('spinner').hidden = false;
+  showSpinner('Строю модель…');
   const builtVersion = version;
   const refit = refitPending;
   refitPending = false;
@@ -338,6 +340,24 @@ function syncExport() {
   $('btn-export-stl').disabled = !lastGood || lastGood.version !== version;
   const noShape = !model || (usesGrid(model) && countCells(trimGrid(model.state.grid)) === 0);
   $('btn-export-scad').disabled = noShape;
+}
+function showSpinner(text = 'Строю модель…') {
+  $('spinner-text').textContent = text;
+  $('spinner').hidden = false;
+}
+function hideSpinner() {
+  $('spinner').hidden = true;
+}
+// Сразу убрать старую модель и показать, что строится новая. Вызывается при
+// переключении вкладок/маршрутов, а не при каждом изменении параметров.
+function beginBuild(text = 'Строю модель…') {
+  viewer.clearModel();
+  showSpinner(text);
+  $('status-line').textContent = text;
+  $('warning').hidden = true;
+  $('error').hidden = true;
+  $('btn-export-stl').disabled = true;
+  $('btn-export-scad').disabled = true;
 }
 function setStatus(html, notes = []) {
   $('status-line').innerHTML = html;
@@ -560,8 +580,9 @@ function syncShapeControls() {
 }
 
 // ---------- Переключение вкладок ----------
-function switchModel(id, { route = 'push' } = {}) {
+function switchModel(id, { route = 'push', fresh = null } = {}) {
   if (id !== 'railway' && !models[id]) return;
+  const modelChanged = fresh === null ? id !== activeId : fresh;
   activeId = id;
   stopAssembly(true);
   setBuildToken++; // отменить незавершённый предпросмотр набора
@@ -586,6 +607,20 @@ function switchModel(id, { route = 'push' } = {}) {
   viewer.setGridVisible(usesGrid(model));
   if (model && model.needsGrid) viewer.setGridPitch(model.gridPitch);
   $('railway-mode-toggle').hidden = !models.railway;
+  if (modelChanged) {
+    if (id === 'railway' && !models.railway) {
+      // Скрипт ж/д ещё не загружен: строить нечего, но старую модель показывать нельзя.
+      viewer.clearModel();
+      hideSpinner();
+      setNotice('Скрипт железной дороги не загружен — выберите файл .scad в панели слева.');
+    } else if (id === 'railway' && layoutActive) {
+      // Средняя колонка — холст схемы; 3D-модель прошлой вкладки больше не нужна.
+      viewer.clearModel();
+      hideSpinner();
+    } else if (!(id === 'lego' && legoMode === 'sets')) {
+      beginBuild();
+    }
+  }
   if (id === 'lego' && legoMode === 'sets') {
     renderSetCards();
     renderSetDetails();
@@ -626,6 +661,7 @@ const SET_MARGIN = 4;
 const SET_GAP = 4;
 
 function setRailwayMode(mode, { route = 'push' } = {}) {
+  const modeChanged = railwayMode !== mode;
   railwayMode = mode;
   layoutPreview = false;
   $('railway-mode-piece').classList.toggle('tab--active', mode === 'piece');
@@ -634,6 +670,14 @@ function setRailwayMode(mode, { route = 'push' } = {}) {
   $('railway-layout').hidden = mode !== 'layout';
   const layoutActive = railwayMode === 'layout';
   applyMiddleColumn();
+  if (modeChanged) {
+    if (layoutActive) {
+      viewer.clearModel();
+      hideSpinner();
+    } else {
+      beginBuild();
+    }
+  }
   if (layoutActive) {
     buildLayoutPanel();
     refreshPieceConnectors();
@@ -818,6 +862,7 @@ function buildSetStl(set, onProgress) {
 
 function showSetPreview(set, data) {
   stopAssembly(true);
+  hideSpinner();
   viewer.userMoved = false;
   viewer.setModel(data.merged);
   const size = data.info.size.map(v => formatNumber(v)).join(' × ');
@@ -828,6 +873,7 @@ function showSetPreview(set, data) {
 
 async function previewLegoSet(set) {
   stopAssembly(true);
+  beginBuild('Строю набор…');
   const token = ++setBuildToken;
   setSetProgress('Строю набор…');
   try {
@@ -837,7 +883,12 @@ async function previewLegoSet(set) {
     if (token !== setBuildToken || activeId !== 'lego' || legoMode !== 'sets') return;
     showSetPreview(set, data);
   } catch (error) {
-    if (token === setBuildToken) setSetProgress(`Не удалось построить набор: ${error.message}`);
+    if (token === setBuildToken) {
+      const message = `Не удалось построить набор: ${error.message}`;
+      hideSpinner();
+      setSetProgress(message);
+      setError(message);
+    }
   }
 }
 
@@ -1030,6 +1081,7 @@ function setLegoMode(mode, { route = 'push' } = {}) {
     renderSetDetails();
     previewLegoSet(currentLegoSet());
   } else {
+    beginBuild();
     setBuildToken++;
     setSetProgress('');
     syncFieldSize();
@@ -1781,7 +1833,7 @@ function installRailwayScript(script) {
   } catch (error) {
     // хранилище переполнено — скрипт не сохранится между сессиями, но сейчас работает
   }
-  switchModel('railway', { route: false });
+  switchModel('railway', { route: false, fresh: true });
   changed(); // построить деталь из нового скрипта (switchModel для ж/д построение не запускает)
   if (pendingLayoutRaw) {
     applyPendingLayout(); // ссылка содержала раскладку, а скрипт загрузили только сейчас
@@ -1906,7 +1958,7 @@ layoutLoad();
 loadThumbCache(models.railway); // превью деталей из прошлой сессии
 syncFieldSize();
 editor.refresh();
-switchModel(activeId, { route: false });
+switchModel(activeId, { route: false, fresh: true });
 applyPendingLayout(); // раскладка из ссылки #m= важнее сохранённой
 syncRoute('replace'); // канонический адрес; ссылка #m= уже применена к состоянию
 window.addEventListener('popstate', applyRouteFromLocation);
