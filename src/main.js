@@ -27,6 +27,7 @@ import {
   buildSetAssembly, legoHeights, legoStepPose, legoSetColorGuide, legoValidateStrict,
 } from './js/lego-sets.js';
 import { mountBuildStamp } from './js/build-stamp.js';
+import { formatRoute, parseRoute } from './js/routing.js';
 import blocksSource from './scad/MegaBloks_parametric.scad?raw';
 import legoSource from './scad/Lego_parametric.scad?raw';
 import './styles.css';
@@ -47,6 +48,11 @@ models.lego = createLegoModel(legoSource);
 models.lego.state = loadModelState(models.lego) || models.lego.initialState();
 
 let activeId = 'blocks';
+// Режимы вкладок хранятся рядом с activeId: маршрут в адресе должен восстановить
+// не только вкладку, но и её подрежим (наборы Lego, схема дороги).
+let railwayMode = 'piece'; // 'piece' | 'layout'
+let legoMode = 'piece'; // 'piece' | 'sets'
+let selectedSetId = LEGO_SETS[0].id;
 let railwayScript = null;
 try { railwayScript = localStorage.getItem(SCRIPT_KEY); } catch (error) { /* хранилище недоступно */ }
 if (railwayScript) {
@@ -108,7 +114,11 @@ try {
 } catch (error) {
   restoredFromLink = false;
 }
-if (!restoredFromLink) {
+// Адрес #/... задаёт вкладку и её подрежим; он важнее сохранения в localStorage.
+// Ссылка на фигуру (#m=...) остаётся отдельным форматом и по-прежнему главнее адреса.
+let routeFromUrl = location.hash.startsWith(HASH_PREFIX) ? null : parseRoute(location.hash);
+if (routeFromUrl) applyRouteState(routeFromUrl);
+if (!restoredFromLink && !routeFromUrl) {
   try {
     const saved = localStorage.getItem(MODEL_KEY);
     if (saved && (models[saved] || saved === 'railway')) activeId = saved;
@@ -190,6 +200,63 @@ let lastGood = null;     // { version, stl, code } — последняя УСП
 
 function activeModel() {
   return models[activeId];
+}
+
+// ---------- Маршрут в адресной строке ----------
+// Состояние экрана → канонический хэш. Первый набор Lego не пишем в адрес,
+// чтобы каталог открывался коротким #/lego/sets.
+function currentRouteHash() {
+  const setId = legoMode === 'sets' && selectedSetId !== LEGO_SETS[0].id ? selectedSetId : null;
+  return formatRoute({ model: activeId, legoMode, railwayMode, setId });
+}
+
+// historyMode: 'push' — новое действие пользователя, 'replace' — заменить текущий адрес,
+// false — адрес не трогать (запуск страницы и применение маршрута из истории).
+function syncRoute(historyMode = 'push') {
+  if (!historyMode) return;
+  const hash = currentRouteHash();
+  if (location.hash === hash) return;
+  const url = `${location.pathname}${location.search}${hash}`;
+  try {
+    if (historyMode === 'replace') history.replaceState(null, '', url);
+    else history.pushState(null, '', url);
+  } catch (error) {
+    // история недоступна (например, file://) — страница продолжает работать
+  }
+}
+
+function routeMatches(route) {
+  if (route.model !== activeId) return false;
+  if (route.model === 'lego') {
+    if ((route.legoMode || 'piece') !== legoMode) return false;
+    if (legoMode === 'sets') {
+      const set = LEGO_SETS.find(item => item.id === route.setId);
+      if ((set ? set.id : LEGO_SETS[0].id) !== selectedSetId) return false;
+    }
+  }
+  if (route.model === 'railway' && (route.railwayMode || 'piece') !== railwayMode) return false;
+  return true;
+}
+
+// Применить состояния маршрута к вкладкам и выбранному набору.
+function applyRouteState(route) {
+  activeId = route.model;
+  if (route.model === 'lego') {
+    legoMode = route.legoMode || 'piece';
+    if (legoMode === 'sets') {
+      const set = LEGO_SETS.find(item => item.id === route.setId);
+      selectedSetId = set ? set.id : LEGO_SETS[0].id;
+    }
+  }
+  if (route.model === 'railway') railwayMode = route.railwayMode || 'piece';
+}
+
+// Применить маршрут из адреса: кнопки «назад/вперёд» или ручная правка хэша.
+function applyRouteFromLocation() {
+  const route = parseRoute(location.hash);
+  if (!route || routeMatches(route)) return;
+  applyRouteState(route);
+  switchModel(activeId, { route: false });
 }
 
 // Нужна ли сетка активной модели для построения: у колеса формы на сетке нет.
@@ -449,7 +516,7 @@ function syncRailwayTypeSelect() {
 // дорогу в 3D (кнопка «Показать в 3D») — тогда показываем 3D, но остаёмся в схеме.
 let layoutPreview = false;
 function applyMiddleColumn() {
-  const layoutActive = activeId === 'railway' && railwayMode === 'layout';
+  const layoutActive = activeId === 'railway' && railwayMode === 'layout' && !!models.railway;
   const setsActive = activeId === 'lego' && legoMode === 'sets';
   const preview = layoutActive && layoutPreview;
   $('view').hidden = layoutActive && !preview;
@@ -493,7 +560,7 @@ function syncShapeControls() {
 }
 
 // ---------- Переключение вкладок ----------
-function switchModel(id) {
+function switchModel(id, { route = 'push' } = {}) {
   if (id !== 'railway' && !models[id]) return;
   activeId = id;
   stopAssembly(true);
@@ -509,7 +576,9 @@ function switchModel(id) {
   $('railway-upload').hidden = !!models.railway;
   $('railway-setup').hidden = !models.railway || railwayMode === 'layout';
   $('railway-layout').hidden = !models.railway || railwayMode !== 'layout';
-  const layoutActive = id === 'railway' && railwayMode === 'layout';
+  $('railway-mode-piece').classList.toggle('tab--active', railwayMode === 'piece');
+  $('railway-mode-layout').classList.toggle('tab--active', railwayMode === 'layout');
+  const layoutActive = id === 'railway' && railwayMode === 'layout' && !!models.railway;
   if (!layoutActive) layoutPreview = false;
   applyLegoMode();
   applyMiddleColumn();
@@ -521,6 +590,7 @@ function switchModel(id) {
     renderSetCards();
     renderSetDetails();
     previewLegoSet(currentLegoSet());
+    syncRoute(route);
     return;
   }
   renderPresets();
@@ -542,14 +612,10 @@ function switchModel(id) {
   if (id === 'railway' && railwayMode === 'piece' && model) changed();
   else if (id !== 'railway') changed();
   else layoutSave();
+  syncRoute(route);
 }
 
-// ---------- Режимы вкладки ж/д ----------
-let railwayMode = 'piece'; // 'piece' | 'layout'
-
-// ---------- Режимы Lego: одна деталь или готовый набор ----------
-let legoMode = 'piece'; // 'piece' | 'sets'
-let selectedSetId = LEGO_SETS[0].id;
+// ---------- Режимы вкладок ----------
 let setBuildToken = 0; // отменяет устаревший предпросмотр набора
 const setStlCache = new Map(); // ключ (набор + параметры) → Promise<{merged, info, ...}>
 const assemblyCache = new Map(); // ключ (набор + параметры) → Promise<{instances, steps}>
@@ -559,7 +625,7 @@ const SET_BED_WIDTH = 200; // виртуальный стол для раскл�
 const SET_MARGIN = 4;
 const SET_GAP = 4;
 
-function setRailwayMode(mode) {
+function setRailwayMode(mode, { route = 'push' } = {}) {
   railwayMode = mode;
   layoutPreview = false;
   $('railway-mode-piece').classList.toggle('tab--active', mode === 'piece');
@@ -581,9 +647,14 @@ function setRailwayMode(mode) {
     buildPanel();
     changed();
   }
+  syncRoute(route);
 }
 $('railway-mode-piece').addEventListener('click', () => setRailwayMode('piece'));
-$('railway-mode-layout').addEventListener('click', () => { switchModel('railway'); setRailwayMode('layout'); });
+$('railway-mode-layout').addEventListener('click', () => {
+  // Смена вкладки и режима — одно действие: в истории остаётся один адрес.
+  if (activeId !== 'railway') switchModel('railway', { route: false });
+  setRailwayMode('layout');
+});
 
 // ---------- Lego: готовые наборы ----------
 function currentLegoSet() {
@@ -915,13 +986,15 @@ async function startAssembly(set, button) {
   }
 }
 
-function selectLegoSet(id) {
+function selectLegoSet(id, { route = 'push' } = {}) {
+  if (!LEGO_SETS.some(set => set.id === id)) return;
   selectedSetId = id;
   stopAssembly(true);
   renderSetCards();
   renderSetDetails();
   setBuildToken++;
   previewLegoSet(currentLegoSet());
+  syncRoute(route);
 }
 
 function applyLegoMode() {
@@ -944,8 +1017,9 @@ function applyLegoMode() {
   applyMiddleColumn();
 }
 
-function setLegoMode(mode) {
-  if (activeId !== 'lego' || legoMode === mode) return;
+function setLegoMode(mode, { route = 'push' } = {}) {
+  if (activeId !== 'lego') return;
+  if (legoMode === mode) { syncRoute(route); return; }
   stopAssembly(true);
   legoMode = mode;
   applyLegoMode();
@@ -964,6 +1038,7 @@ function setLegoMode(mode) {
     refitPending = true;
     changed();
   }
+  syncRoute(route);
 }
 
 $('lego-mode-piece').addEventListener('click', () => setLegoMode('piece'));
@@ -1033,8 +1108,9 @@ function applyPendingLayout() {
   layout.pieces = pieces;
   layout.nextId = pieces.length + 1;
   layoutSave();
-  switchModel('railway');
-  setRailwayMode('layout');
+  // Адрес обновит запуск страницы: ссылка #m= важнее и не должна замениться раньше времени.
+  switchModel('railway', { route: false });
+  setRailwayMode('layout', { route: false });
   for (const piece of layout.pieces) refreshPieceGeometry(piece);
   return true;
 }
@@ -1703,9 +1779,12 @@ function installRailwayScript(script) {
   } catch (error) {
     // хранилище переполнено — скрипт не сохранится между сессиями, но сейчас работает
   }
-  switchModel('railway');
+  switchModel('railway', { route: false });
   changed(); // построить деталь из нового скрипта (switchModel для ж/д построение не запускает)
-  if (pendingLayoutRaw) applyPendingLayout(); // ссылка содержала раскладку, а скрипт загрузили только сейчас
+  if (pendingLayoutRaw) {
+    applyPendingLayout(); // ссылка содержала раскладку, а скрипт загрузили только сейчас
+  }
+  syncRoute('push');
   return model;
 }
 $('btn-load-script').addEventListener('click', () => $('railway-script-file').click());
@@ -1825,8 +1904,11 @@ layoutLoad();
 loadThumbCache(models.railway); // превью деталей из прошлой сессии
 syncFieldSize();
 editor.refresh();
-switchModel(activeId);
+switchModel(activeId, { route: false });
 applyPendingLayout(); // раскладка из ссылки #m= важнее сохранённой
+syncRoute('replace'); // канонический адрес; ссылка #m= уже применена к состоянию
+window.addEventListener('popstate', applyRouteFromLocation);
+window.addEventListener('hashchange', applyRouteFromLocation); // ручная правка хэша
 
 // Отладочный интерфейс для автоматических проверок. На работу страницы не влияет.
 window.__mb = {
@@ -1840,7 +1922,8 @@ window.__mb = {
   get layout() { return layout; },
   layoutEditor,
   layoutFit,
-  get editing() { return { id: activeId, railwayMode }; },
+  get editing() { return { id: activeId, legoMode, railwayMode, selectedSetId }; },
+  get route() { return location.hash; },
   defs: () => {
     const model = activeModel();
     if (!model) return [];

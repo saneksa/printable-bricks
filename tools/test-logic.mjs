@@ -15,6 +15,7 @@ const grid = await imp('grid.js');
 const { PRESETS } = await imp('presets.js');
 const sp = await imp('scad-params.js');
 const rp = await imp('railway-params.js');
+const routing = await imp('routing.js');
 const { analyzeStl, plaGrams, fitsPrinter, formatNumber } = await imp('stl-utils.js');
 
 let failed = 0;
@@ -760,6 +761,26 @@ if (rparsed && !(rparsed instanceof Error)) {
   check('ж/д: битый файл распознаётся с понятной ошибкой',
     (() => { try { rp.parseRailwayScript('x = 1; // проверка короткого файла без параметров Track_Type'); return false; } catch (e) { return /Track_Type/.test(e.message); } })());
 }
+
+// ---------- routing: адреса вкладок и подрежимов ----------
+check('routing: #/blocks, #/lego и #/railway разбираются в вкладки',
+  eq(routing.parseRoute('#/blocks'), { model: 'blocks' })
+  && eq(routing.parseRoute('#/lego'), { model: 'lego', legoMode: 'piece' })
+  && eq(routing.parseRoute('#/railway'), { model: 'railway', railwayMode: 'piece' }));
+check('routing: #/lego/sets и выбранный набор попадают в маршрут',
+  eq(routing.parseRoute('#/lego/sets'), { model: 'lego', legoMode: 'sets', setId: null })
+  && eq(routing.parseRoute('#/lego/sets/house'), { model: 'lego', legoMode: 'sets', setId: 'house' }));
+check('routing: #/railway/layout — режим схемы, неизвестные адреса — null',
+  eq(routing.parseRoute('#/railway/layout'), { model: 'railway', railwayMode: 'layout' })
+  && routing.parseRoute('#m=abc') === null && routing.parseRoute('#/unknown') === null
+  && routing.parseRoute('#/railway/piece') === null);
+check('routing: formatRoute даёт канонические адреса и кодирует id набора',
+  routing.formatRoute({ model: 'blocks' }) === '#/blocks'
+  && routing.formatRoute({ model: 'lego', legoMode: 'piece' }) === '#/lego'
+  && routing.formatRoute({ model: 'lego', legoMode: 'sets' }) === '#/lego/sets'
+  && routing.formatRoute({ model: 'lego', legoMode: 'sets', setId: 'a b' }) === '#/lego/sets/a%20b'
+  && routing.parseRoute('#/lego/sets/a%20b').setId === 'a b'
+  && routing.formatRoute({ model: 'railway', railwayMode: 'layout' }) === '#/railway/layout');
 
 console.log(failed ? `\n${failed} CHECK(S) FAILED` : '\nALL CHECKS PASSED');
 process.exit(failed ? 1 : 0);
