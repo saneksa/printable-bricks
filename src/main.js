@@ -22,7 +22,10 @@ import {
 import { createLayoutEditor } from './js/layout-editor.js';
 import { stlPreview } from './js/thumbs.js';
 import { createBlocksModel, createLegoModel, createRailwayModel } from './models.js';
-import { LEGO_SETS, legoSetTotal, legoSetVariants, legoSetItemLabel, legoSetHasAssembly } from './js/lego-sets.js';
+import {
+  LEGO_SETS, LEGO_ROLES, legoSetTotal, legoSetVariants, legoSetItemLabel, legoSetHasAssembly,
+  buildSetAssembly, legoHeights, legoStepPose, legoSetColorGuide,
+} from './js/lego-sets.js';
 import { mountBuildStamp } from './js/build-stamp.js';
 import blocksSource from './scad/MegaBloks_parametric.scad?raw';
 import legoSource from './scad/Lego_parametric.scad?raw';
@@ -648,7 +651,7 @@ function renderSetDetails() {
   demo.className = 'hint';
   demo.hidden = !legoSetHasAssembly(set);
   if (legoSetHasAssembly(set)) {
-    demo.textContent = `Сборка использует все ${legoSetTotal(set)} деталей набора.`;
+    demo.textContent = `Сборка использует весь набор целиком. Цвета в анимации — подсказка, каким цветом печатать: ${legoSetColorGuide(set.assembly)}.`;
   }
   const actions = document.createElement('div');
   actions.className = 'set-actions';
@@ -663,7 +666,7 @@ function renderSetDetails() {
   assemblyButton.textContent = 'Показать сборку';
   assemblyButton.hidden = !legoSetHasAssembly(set);
   if (!assemblyButton.hidden) {
-    assemblyButton.title = `Сборка: все ${legoSetTotal(set)} деталей набора`;
+    assemblyButton.title = 'Пошаговая сборка всего набора';
   }
   assemblyButton.addEventListener('click', () => startAssembly(set, assemblyButton));
   const listButton = document.createElement('button');
@@ -709,8 +712,10 @@ function buildSetStl(set, onProgress) {
     let rowHeight = 0;
     for (const item of set.items) {
       const stl = variants.get(`${item.part}|${item.w}x${item.h}`);
-      const w = item.w * 8;
-      const h = item.h * 8;
+      // Колесо в STL лежит диском: его след на столе равен диаметру, а не ячейкам шага.
+      const disc = item.part === 'wheel' ? baseParams.wheel_diameter : 0;
+      const w = disc || item.w * 8;
+      const h = disc || item.h * 8;
       for (let i = 0; i < item.count; i++) {
         if (x + w > SET_BED_WIDTH - SET_MARGIN) {
           x = SET_MARGIN;
@@ -783,6 +788,7 @@ function downloadSetList(set) {
     set.description,
     '',
     ...set.items.map(item => `${legoSetItemLabel(item)} — ${item.count} шт.`),
+    ...(legoSetHasAssembly(set) ? ['', `Цвета (как в анимации): ${legoSetColorGuide(set.assembly)}.`] : []),
     '',
     'Скачайте STL набора и в слайсере разбейте его на отдельные части.',
   ];
@@ -792,7 +798,7 @@ function downloadSetList(set) {
 function stopAssembly(clear = true) {
   assemblyToken++;
   if (assemblyTimer) {
-    clearInterval(assemblyTimer);
+    clearTimeout(assemblyTimer);
     assemblyTimer = null;
   }
   if (clear) viewer.clearAssembly();
@@ -806,8 +812,12 @@ function buildAssemblyParts(set) {
   if (assemblyCache.has(cacheKey)) return assemblyCache.get(cacheKey);
   const promise = (async () => {
     const baseParams = { ...lego.state.params };
+    // Сборка считается по текущим размерам детали: если пользователь поменял высоту корпуса
+    // или толщину основания, детали встанут на новую высоту, а не на прежнюю.
+    const heights = legoHeights(baseParams);
+    const assembly = buildSetAssembly(set, heights);
     const unique = new Map();
-    for (const step of set.assembly) unique.set(`${step.part}|${step.w}x${step.h}`, step);
+    for (const step of assembly) unique.set(`${step.part}|${step.w}x${step.h}`, step);
     const stls = new Map();
     let done = 0;
     for (const [key, step] of unique) {
@@ -817,14 +827,14 @@ function buildAssemblyParts(set) {
       stls.set(key, await renderOnce(lego.source, defs, assemblyClient));
       done++;
     }
-    const instances = set.assembly.map((step, index) => ({
+    const instances = assembly.map((step, index) => ({
       stl: stls.get(`${step.part}|${step.w}x${step.h}`),
-      x: step.x * 8,
-      y: step.y * 8,
-      z: step.z,
+      ...legoStepPose(step, heights),
+      color: LEGO_ROLES[step.role] && LEGO_ROLES[step.role].color,
+      stage: step.stage,
       step: index,
     }));
-    return { instances, steps: set.assembly.length, variants: unique.size };
+    return { instances, steps: assembly.length, variants: unique.size };
   })();
   assemblyCache.set(cacheKey, promise);
   promise.catch(() => assemblyCache.delete(cacheKey));
@@ -853,33 +863,42 @@ async function startAssembly(set, button) {
     if (token !== assemblyToken || activeId !== 'lego' || legoMode !== 'sets') return;
     viewer.setAssembly(data.instances);
     viewer.revealAssemblyStep(0);
-    const total = legoSetTotal(set);
-    setStatus(`<b>Сборка «${set.name}»</b> · все ${total} деталей`);
-    let step = 1;
-    setSetProgress(`Сборка «${set.name}»: 1 из ${total}`);
-    if (data.steps <= 1) {
-      setSetProgress(`Сборка «${set.name}»: готово — все ${total} деталей`);
+    const total = data.instances.length;
+    setStatus(`<b>Сборка «${set.name}»</b> · весь набор, ${total} деталей`);
+    let step = 1; // следующая деталь, которая появится
+    // В строке прогресса — этап, к которому относится последняя поставленная деталь.
+    const progress = done => {
+      const stage = !done && data.instances[step - 1] && data.instances[step - 1].stage;
+      return `Сборка «${set.name}»: ${done ? 'готово' : `${step} из ${total}`}${stage ? ` · ${stage}` : ''}`;
+    };
+    const finish = () => {
+      assemblyTimer = null;
+      setSetProgress(progress(true));
       $('btn-view-skeleton').disabled = false;
+    };
+    setSetProgress(progress());
+    if (data.steps <= 1) {
+      finish();
       return;
     }
+    // Детали идут потоком; между этапами (стены → крыша) — пауза, чтобы смена этапа читалась.
     const interval = data.steps > 60 ? 90 : 240;
-    assemblyTimer = setInterval(() => {
+    const next = () => {
       if (token !== assemblyToken) {
-        clearInterval(assemblyTimer);
         assemblyTimer = null;
         return;
       }
       if (step >= data.steps) {
-        clearInterval(assemblyTimer);
-        assemblyTimer = null;
-        setSetProgress(`Сборка «${set.name}»: готово — все ${total} деталей`);
-        $('btn-view-skeleton').disabled = false;
+        finish();
         return;
       }
+      const stageChanged = data.instances[step].stage !== data.instances[step - 1].stage;
+      assemblyTimer = setTimeout(next, interval + (stageChanged ? 450 : 0));
       viewer.revealAssemblyStep(step);
       step++;
-      setSetProgress(`Сборка «${set.name}»: ${step} из ${total}`);
-    }, interval);
+      setSetProgress(progress());
+    };
+    assemblyTimer = setTimeout(next, interval);
   } catch (error) {
     if (token === assemblyToken) setSetProgress(`Не удалось собрать: ${error.message}`);
     $('btn-view-skeleton').disabled = false;

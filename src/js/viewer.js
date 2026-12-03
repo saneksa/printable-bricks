@@ -47,10 +47,13 @@ export class Viewer {
 
     this.material = new THREE.MeshStandardMaterial({ color: 0x2f7de1, metalness: 0.05, roughness: 0.55 });
     this.mesh = null;
-    // Пошаговая сборка набора: отдельные детали в одной группе.
+    // Пошаговая сборка набора: отдельные детали в одной группе, у каждой свой цвет (роль)
+    // и свои рёбра — иначе соседние кирпичики сливаются в сплошную массу.
     this.assemblyGroup = null;
     this.assemblyMeshes = [];
-    this.assemblyGeometries = [];
+    this.assemblyGeometries = []; // [{ geometry, edges }] — по одному набору на уникальную деталь
+    this.assemblyMaterials = new Map(); // цвет → материал
+    this.assemblyLineMaterials = new Map(); // цвет → материал рёбер
     // Режим «скелет»: полупрозрачный корпус и подчёркнутые рёбра детали.
     this.skeletonVisible = false;
     this.edges = null;
@@ -87,11 +90,13 @@ export class Viewer {
           const t = Math.min(1, (now - fly.start) / fly.duration);
           const e = 1 - (1 - t) * (1 - t) * (1 - t); // плавное торможение
           mesh.position.lerpVectors(fly.from, fly.to, e);
-          mesh.rotation.set(fly.rotX * (1 - e), fly.rotY * (1 - e), fly.rotZ * (1 - e));
+          // В конце деталь занимает своё место в своей ориентации (rest), в полёте — довернута.
+          mesh.rotation.x = fly.rest.x + fly.spinX * (1 - e);
+          mesh.rotation.y = fly.rest.y + fly.spinY * (1 - e);
           mesh.scale.setScalar(0.9 + 0.1 * e);
           if (t >= 1) {
             mesh.position.copy(fly.to);
-            mesh.rotation.set(0, 0, 0);
+            mesh.rotation.copy(fly.rest);
             mesh.scale.setScalar(1);
             mesh.userData.fly = null;
           } else {
@@ -122,22 +127,55 @@ export class Viewer {
     return this.assemblyGroup && this.assemblyGroup.children.length ? this.assemblyGroup : this.mesh;
   }
 
-  // Показать сборку: instances — [{ stl, x, y, z, step }] в координатах модели (z вверх).
+  // Материал детали сборки: один на цвет. Поверхность чуть отодвинута по глубине,
+  // чтобы рёбра детали не спорили с ней и были видны.
+  assemblyMaterial(color) {
+    let material = this.assemblyMaterials.get(color);
+    if (!material) {
+      material = new THREE.MeshStandardMaterial({ color, metalness: 0.05, roughness: 0.55,
+        polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+      this.assemblyMaterials.set(color, material);
+    }
+    return material;
+  }
+
+  assemblyLineMaterial(color) {
+    let material = this.assemblyLineMaterials.get(color);
+    if (!material) {
+      material = new THREE.LineBasicMaterial({ color: new THREE.Color(color).multiplyScalar(0.42), transparent: true, opacity: 0.9 });
+      this.assemblyLineMaterials.set(color, material);
+    }
+    return material;
+  }
+
+  // Показать сборку: instances — [{ stl, x, y, z, rot, tilt, color, step }] в координатах модели
+  // (z вверх): x, y, z — куда встаёт начало координат STL, мм; rot — поворот вокруг вертикали,
+  // tilt — наклон вокруг оси X (градусы); color — hex-строка; step — номер шага, на котором
+  // деталь появляется.
   setAssembly(instances) {
     this.clearAssembly();
     const group = new THREE.Group();
-    const geometries = new Map();
+    const parts = new Map(); // stl → { geometry, edges }
     for (const inst of instances) {
-      let geometry = geometries.get(inst.stl);
-      if (!geometry) {
-        geometry = toCreasedNormals(new STLLoader().parse(inst.stl), THREE.MathUtils.degToRad(30));
+      let part = parts.get(inst.stl);
+      if (!part) {
+        const geometry = toCreasedNormals(new STLLoader().parse(inst.stl), THREE.MathUtils.degToRad(30));
         geometry.rotateX(-Math.PI / 2);
-        geometries.set(inst.stl, geometry);
+        part = { geometry, edges: new THREE.EdgesGeometry(geometry, 20) };
+        parts.set(inst.stl, part);
       }
-      const mesh = new THREE.Mesh(geometry, this.material);
+      const color = inst.color || '#2f7de1';
+      const mesh = new THREE.Mesh(part.geometry, this.assemblyMaterial(color));
       // STL: модель Z вверх; после поворота X→X, Y→−Z, Z→Y.
       mesh.position.set(inst.x, inst.z, -inst.y);
+      // Сначала наклон вокруг X (деталь на ребро), затем поворот вокруг вертикали.
+      mesh.rotation.order = 'YXZ';
+      mesh.rotation.y = THREE.MathUtils.degToRad(inst.rot || 0);
+      mesh.rotation.x = THREE.MathUtils.degToRad(inst.tilt || 0);
+      const lines = new THREE.LineSegments(part.edges, this.assemblyLineMaterial(color)); // летит вместе с деталью
+      mesh.add(lines);
       mesh.userData.target = mesh.position.clone();
+      mesh.userData.rest = mesh.rotation.clone();
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.visible = false;
@@ -146,7 +184,7 @@ export class Viewer {
       this.assemblyMeshes.push(mesh);
     }
     this.assemblyGroup = group;
-    this.assemblyGeometries = [...geometries.values()];
+    this.assemblyGeometries = [...parts.values()];
     this.scene.add(group);
     if (this.mesh) this.mesh.visible = false;
     this.clearEdges();
@@ -164,7 +202,10 @@ export class Viewer {
       this.scene.remove(this.assemblyGroup);
       this.assemblyGroup = null;
     }
-    for (const geometry of this.assemblyGeometries) geometry.dispose();
+    for (const part of this.assemblyGeometries) {
+      part.geometry.dispose();
+      part.edges.dispose();
+    }
     this.assemblyGeometries = [];
     this.assemblyMeshes = [];
     if (this.mesh) this.mesh.visible = true;
@@ -179,10 +220,11 @@ export class Viewer {
     this.assemblyMeshes.forEach((mesh, index) => {
       if (mesh.userData.step > step || mesh.visible) return;
       const to = (mesh.userData.target || mesh.position).clone();
+      const rest = mesh.userData.rest;
       mesh.visible = true;
       if (reduced) {
         mesh.position.copy(to);
-        mesh.rotation.set(0, 0, 0);
+        mesh.rotation.copy(rest);
         mesh.scale.setScalar(1);
         changed = true;
         return;
@@ -196,20 +238,13 @@ export class Viewer {
         to.y + 90 + (seed % 70),
         to.z + Math.sin(angle) * radius,
       );
-      const rotX = (seed % 2 ? 1 : -1) * 0.22;
-      const rotY = ((seed % 5) - 2) * 0.28;
+      const spinX = (seed % 2 ? 1 : -1) * 0.22;
+      const spinY = ((seed % 5) - 2) * 0.28;
       mesh.position.copy(from);
-      mesh.rotation.set(rotX, rotY, 0);
+      mesh.rotation.x = rest.x + spinX;
+      mesh.rotation.y = rest.y + spinY;
       mesh.scale.setScalar(0.9);
-      mesh.userData.fly = {
-        from,
-        to,
-        start: performance.now(),
-        duration: 380 + (seed % 140),
-        rotX,
-        rotY,
-        rotZ: 0,
-      };
+      mesh.userData.fly = { from, to, rest, start: performance.now(), duration: 380 + (seed % 140), spinX, spinY };
       changed = true;
     });
     if (changed) this.needsRender = true;
@@ -434,6 +469,10 @@ export class Viewer {
     this.resizeObserver.disconnect();
     this.clearAssembly();
     this.clearEdges();
+    for (const material of this.assemblyMaterials.values()) material.dispose();
+    for (const material of this.assemblyLineMaterials.values()) material.dispose();
+    this.assemblyMaterials.clear();
+    this.assemblyLineMaterials.clear();
     this.edgeMaterial.dispose();
     this.controls.dispose();
     this.renderer.dispose();
