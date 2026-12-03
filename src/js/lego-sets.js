@@ -75,6 +75,11 @@ export const LEGO_ROLES = {
   headlight: { label: 'фары',            color: '#f8e29a', name: 'песочный' },
   taillight: { label: 'задние фары',     color: '#f08f1c', name: 'оранжевый' },
   wheel:     { label: 'колёса',          color: '#1b2a34', name: 'чёрный' },
+  giraffe:   { label: 'жираф',           color: '#f2cd37', name: 'жёлтый' },
+  spots:     { label: 'пятна и копыта',  color: '#7b4f2a', name: 'коричневый' },
+  horns:     { label: 'рожки',           color: '#8e1b13', name: 'тёмно-красный' },
+  elephant:  { label: 'слоник',          color: '#7a7d7f', name: 'серый' },
+  elephantEar: { label: 'уши',           color: '#a0a5a9', name: 'светло-серый' },
 };
 
 // Подсказка для печати: роли сборки, сгруппированные по цвету («стены — жёлтый; крыша — красный»).
@@ -230,6 +235,105 @@ export function legoValidateAssembly(steps, heights = LEGO_DEFAULT_HEIGHTS) {
   return problems;
 }
 
+// Строгий профиль: прямоугольные детали на целой сетке и колёса на осях 2×1.
+// Скаты и произвольные полушаги запрещены.
+// Результат не является проверкой физической прочности или полного STL.
+export function legoValidateStrict(set, steps, params) {
+  const errors = [];
+  if (!set || !Array.isArray(set.items) || !Array.isArray(steps) || !steps.length || !params) return ['Нет состава, шагов или параметров сборки'];
+  const heights = legoHeights(params);
+  if (![heights.brick, heights.plate, heights.base, params.stud_height, params.roof].every(v => Number.isFinite(v) && v > 0)) return ['Некорректные размеры или параметры посадки'];
+  if (params.stud_height > heights.plate - 1 || params.stud_height > heights.brick - params.roof) {
+    errors.push('Шип длиннее полости пластины или кирпича');
+  }
+  const allowed = new Set(['baseplate', 'brick', 'plate', 'axle', 'wheel']);
+  const key = s => `${s.part}|${s.w}x${s.h}`;
+  const inventory = new Map();
+  for (const item of set.items) {
+    if (!item || !allowed.has(item.part) || !Number.isInteger(item.w) || !Number.isInteger(item.h) || item.w < 1 || item.h < 1 || item.w > 28 || item.h > 28 || !Number.isInteger(item.count) || item.count < 1) {
+      errors.push('Некорректная или неподдерживаемая деталь в составе');
+      return errors;
+    }
+    inventory.set(key(item), (inventory.get(key(item)) || 0) + item.count);
+  }
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    if (!s || !allowed.has(s.part) || !Number.isInteger(s.w) || !Number.isInteger(s.h) || s.w < 1 || s.h < 1 || s.w > 28 || s.h > 28
+      || !Number.isInteger(s.x) || !(s.part === 'wheel' ? Number.isFinite(s.y) : Number.isInteger(s.y)) || s.x < 0 || s.y < 0 || !Number.isFinite(s.z) || s.z < 0
+      || ![0, 90, 180, 270].includes(s.rot ?? 0) || !Object.hasOwn(LEGO_ROLES, s.role) || typeof s.stage !== 'string' || !s.stage.trim()) {
+      errors.push(`#${i + 1}: некорректная или неподдерживаемая деталь, координаты, поворот, роль или этап`);
+      return errors;
+    }
+    if ((s.part === 'axle' && (s.w !== 2 || s.h !== 1 || ![0, 180].includes(s.rot ?? 0)))
+      || (s.part === 'wheel' && (s.w !== 3 || s.h !== 2 || ![0, 180].includes(s.rot ?? 0)))) {
+      errors.push(`#${i + 1}: неподдерживаемый размер или поворот оси/колеса`);
+      return errors;
+    }
+    inventory.set(key(s), (inventory.get(key(s)) || 0) - 1);
+  }
+  if ([...inventory.values()].some(n => n !== 0)) errors.push('Состав набора не совпадает со сборкой');
+  if (steps[0].part !== 'baseplate' || Math.abs(steps[0].z) > 0.01 || steps.slice(1).some(s => s.part === 'baseplate')) {
+    errors.push('Нужно одно основание на земле первым шагом');
+    return errors;
+  }
+  const boxes = steps.map(s => legoStepBox(s, heights));
+  const overlap = (a0, a1, b0, b1) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+  const usedAxles = new Set();
+  for (let i = 1; i < steps.length; i++) {
+    const a = boxes[i];
+    if (steps[i].part === 'wheel') {
+      const w = steps[i];
+      if (![params.side_stud_length, params.wheel_diameter, params.body_clearance, params.stud_height].every(Number.isFinite) || params.side_stud_length <= 0 || params.wheel_diameter <= 0) {
+        errors.push(`#${i + 1}: некорректные параметры колеса`);
+        continue;
+      }
+      const rot = w.rot ?? 0;
+      const direction = rot === 180 ? 1 : -1;
+      const matches = steps.slice(0, i).map((ax, j) => ({ ax, j })).filter(({ ax, j }) => {
+        if (ax.part !== 'axle' || (ax.rot ?? 0) !== rot || usedAxles.has(j)) return false;
+        const face = (ax.y + (direction > 0 ? ax.h : 0)) * PITCH - direction * params.body_clearance / 2;
+        const gap = (w.y * PITCH - face) * direction;
+        return Math.abs(w.x * PITCH - (ax.x + ax.w / 2) * PITCH) < 0.01
+          && Math.abs(w.z - (ax.z + heights.brick / 2)) < 0.01 && gap > 0 && gap < 1
+          && params.side_stud_length > gap && params.side_stud_length < heights.brick - params.roof;
+      });
+      if (matches.length !== 1) errors.push(`#${i + 1}: колесо не совпадает с единственной свободной осью или шип слишком короткий`);
+      const axleIndex = matches.length === 1 ? matches[0].j : -1;
+      if (axleIndex >= 0) usedAxles.add(axleIndex);
+      // Коробка колеса включает корпус и верхний шип ступицы.
+      const inner = w.y * PITCH, outer = inner + direction * (heights.brick + params.stud_height);
+      a.y0 = Math.min(inner, outer); a.y1 = Math.max(inner, outer);
+      if (a.z0 < -0.01) errors.push(`#${i + 1}: колесо ниже земли`);
+      for (let j = 0; j < i; j++) {
+        if (j === axleIndex) continue;
+        const b = boxes[j];
+        if (overlap(a.x0, a.x1, b.x0, b.x1) > 0.001 && overlap(a.y0, a.y1, b.y0, b.y1) > 0.001 && overlap(a.z0, a.z1, b.z0, b.z1) > 0.001) errors.push(`#${i + 1}: колесо пересекает #${j + 1}`);
+      }
+      continue;
+    }
+    const cells = [];
+    for (let j = 0; j < i; j++) {
+      const b = boxes[j];
+      if (overlap(a.x0, a.x1, b.x0, b.x1) > 0.001 && overlap(a.y0, a.y1, b.y0, b.y1) > 0.001 && overlap(a.z0, a.z1, b.z0, b.z1) > 0.001) errors.push(`#${i + 1} пересекается с #${j + 1}`);
+      if (b.z0 >= a.z1 - 0.01 && overlap(a.x0, a.x1, b.x0, b.x1) > 0.001 && overlap(a.y0, a.y1, b.y0, b.y1) > 0.001) errors.push(`#${i + 1}: путь сверху перекрыт деталью #${j + 1}`);
+      if (steps[j].part === 'wheel') continue;
+      if (Math.abs(a.z0 - b.z1) >= 0.01) continue;
+      for (let x = Math.max(a.x0, b.x0); x < Math.min(a.x1, b.x1); x += PITCH) {
+        for (let y = Math.max(a.y0, b.y0); y < Math.min(a.y1, b.y1); y += PITCH) cells.push([x, y]);
+      }
+    }
+    if (cells.length < 2) {
+      errors.push(`#${i + 1}: меньше двух шипов ранее установленных деталей`);
+      continue;
+    }
+    const xs = cells.map(c => c[0]), ys = cells.map(c => c[1]);
+    if (a.x0 < Math.min(...xs) - PITCH || a.x1 > Math.max(...xs) + 2 * PITCH || a.y0 < Math.min(...ys) - PITCH || a.y1 > Math.max(...ys) + 2 * PITCH) errors.push(`#${i + 1}: выступ за опору более одной ячейки`);
+    const unsupported = (a.x1 - a.x0) * (a.y1 - a.y0) / (PITCH * PITCH) - cells.length;
+    if (unsupported > 0 && cells.length < 4) errors.push(`#${i + 1}: выступ или мост опирается менее чем на четыре шипа`);
+  }
+  return errors;
+}
+
 // Один шаг сборки: деталь, поставленная на своё место.
 class Assembly {
   constructor(heights) {
@@ -256,6 +360,8 @@ class Assembly {
   }
 }
 
+// Устаревший генератор домика ниже сохранён для справки; он не используется
+// готовыми наборами и не соответствует строгому профилю. Не копировать его.
 // Разбить отрезок стены длиной n на детали 4, 3, 2 и (если без него нельзя) 1. Шов нельзя
 // класть на позицию из forbidden (перевязка с нижним рядом, перемычка над проёмом), и каждая
 // деталь должна хоть одной клеткой стоять на опоре — supported[i] говорит, есть ли она под клеткой i.
@@ -418,6 +524,7 @@ function turnedAround(steps, x2, y2) {
   });
 }
 
+// Устаревшая машинка сохранена для справки и не используется готовым набором.
 // Машинка 12×4 на четырёх колёсах: колёса надеты на боковые шипы кирпичей-осей, над ними
 // кузов с наклонным носом, плита-пояс с бамперами и фарами, кабина со стёклами и скатами
 // вместо лобового и заднего стекла, крыша из пластины.
@@ -487,6 +594,121 @@ function carAssembly(h) {
   return turnedAround(b.steps, 2 * (X0 + LEN / 2), 2 * (Y0 + WID / 2));
 }
 
+// Жираф на подставке: четыре ноги, перевязанное туловище и широкая шея.
+// Только полные прямоугольные кирпичи: все соединения на общей сетке шипов.
+function giraffeAssembly(h) {
+  const b = new Assembly(h);
+  b.stage('основание');
+  b.add('baseplate', 8, 8, 0, 0, 0, { role: 'base' });
+  b.stage('ноги');
+  for (let row = 0; row < 2; row++) {
+    for (const x of [1, 5]) for (const y of [1, 5]) {
+      b.add('brick', 2, 2, x, y, h.base + row * h.brick, { role: row ? 'giraffe' : 'spots' });
+    }
+  }
+  const body = h.base + 2 * h.brick;
+  b.stage('туловище');
+  // Два боковых кирпича-моста опираются на пары ног.
+  for (const y of [1, 5]) b.add('brick', 6, 2, 1, y, body, { role: 'giraffe' });
+  // Три поперечных кирпича связывают боковые балки между собой.
+  for (const x of [1, 3, 5]) b.add('brick', 6, 2, x, 1, body + h.brick, { rot: 90, role: x === 3 ? 'spots' : 'giraffe' });
+  const neck = body + 2 * h.brick;
+  b.stage('шея');
+  for (let row = 0; row < 4; row++) {
+    const z = neck + row * h.brick;
+    if (row % 2 === 0) b.add('brick', 4, 2, 3, 3, z, { role: 'giraffe' });
+    else for (const x of [3, 5]) b.add('brick', 2, 2, x, 3, z, { role: row === 1 && x === 3 ? 'spots' : 'giraffe' });
+  }
+  b.stage('голова и рожки');
+  const head = neck + 4 * h.brick;
+  b.add('brick', 4, 2, 4, 3, head, { role: 'giraffe' });
+  for (const y of [3, 4]) b.add('plate', 2, 1, 4, y, head + h.brick, { role: 'horns' });
+  return b.steps;
+}
+
+// Дом на едином основании: чередующиеся длинные стены перекрывают углы.
+// Плоская крыша исключает проблемную посадку шипов под наклонной полостью ската.
+function strictHouseAssembly(h) {
+  const b = new Assembly(h);
+  b.stage('основание');
+  b.add('baseplate', 8, 8, 0, 0, 0, { role: 'base' });
+  b.stage('стены');
+  for (let row = 0; row < 4; row++) {
+    const z = h.base + row * h.brick;
+    if (row % 2 === 0) {
+      for (const y of [0, 7]) {
+        b.add('brick', 4, 1, 0, y, z, { role: 'wall' });
+        b.add('brick', 2, 1, 4, y, z, { role: y === 0 && row === 0 ? 'door' : 'glass' });
+        b.add('brick', 2, 1, 6, y, z, { role: 'wall' });
+      }
+      for (const x of [0, 7]) b.run('brick', 6, 'y', x, 1, z, { role: 'wall' });
+    } else {
+      for (const y of [0, 7]) b.add('brick', 6, 1, 1, y, z, { role: 'wall' });
+      for (const x of [0, 7]) b.run('brick', 8, 'y', x, 0, z, { role: 'wall' });
+    }
+  }
+  const top = h.base + 4 * h.brick;
+  b.stage('крыша');
+  for (const y of [0, 4]) b.add('plate', 8, 4, 0, y, top, { role: 'roof' });
+  b.stage('труба');
+  b.add('brick', 2, 2, 4, 3, top + h.plate, { role: 'chimney' });
+  return b.steps;
+}
+
+// Машинка на демонстрационной подставке; колёса надвигаются на оси сбоку.
+function strictCarAssembly(h) {
+  const b = new Assembly(h);
+  const y = 2;
+  b.stage('подставка');
+  b.add('baseplate', 12, 4, 0, y, 0, { role: 'base' });
+  for (let row = 0; row < 2; row++) b.add('plate', 12, 4, 0, y, h.base + row * h.plate, { role: 'deck' });
+  const body = h.base + 2 * h.plate;
+  b.stage('кузов и оси');
+  b.add('brick', 12, 2, 0, y + 1, body, { role: 'body' });
+  for (const side of [0, 3]) {
+    const rot = side ? 180 : 0;
+    for (const x of [0, 4, 10]) b.add('brick', x === 4 ? 4 : 2, 1, x, y + side, body, { role: 'body' });
+    for (const x of [2, 8]) b.add('axle', 2, 1, x, y + side, body, { rot, role: 'body' });
+  }
+  const deck = body + h.brick;
+  b.stage('капот и кабина');
+  b.add('plate', 12, 4, 0, y, deck, { role: 'deck' });
+  b.add('brick', 4, 2, 4, y + 1, deck + h.plate, { role: 'glass' });
+  b.add('plate', 4, 2, 4, y + 1, deck + h.plate + h.brick, { role: 'body' });
+  b.stage('колёса');
+  for (const side of [0, 3]) for (const x of [2, 8]) {
+    const rot = side ? 180 : 0;
+    const face = side ? y + 4 + 0.3 / PITCH : y - 0.3 / PITCH;
+    b.add('wheel', 3, 2, x + 1, face, body + h.brick / 2, { rot, role: 'wheel' });
+  }
+  return b.steps;
+}
+
+// Слоник: четыре ноги и опирающийся на основание опущенный хобот.
+// Голова соединяет хобот с туловищем, уши стоят на двух боковых опорах.
+function elephantAssembly(h) {
+  const b = new Assembly(h);
+  b.stage('основание');
+  b.add('baseplate', 12, 8, 0, 0, 0, { role: 'base' });
+  b.stage('ноги');
+  for (let row = 0; row < 2; row++) {
+    for (const x of [1, 5]) for (const y of [1, 5]) {
+      b.add('brick', 2, 2, x, y, h.base + row * h.brick, { role: 'elephant' });
+    }
+  }
+  const body = h.base + 2 * h.brick;
+  b.stage('туловище');
+  for (const y of [1, 5]) b.add('brick', 6, 2, 1, y, body, { role: 'elephant' });
+  for (const x of [1, 3, 5]) b.add('brick', 6, 2, x, 1, body + h.brick, { rot: 90, role: 'elephant' });
+  b.stage('хобот');
+  for (let row = 0; row < 4; row++) b.add('brick', 2, 2, 9, 3, h.base + row * h.brick, { role: 'elephant' });
+  b.stage('голова и уши');
+  const head = body + 2 * h.brick;
+  b.add('brick', 4, 2, 6, 3, head, { role: 'elephant' });
+  for (const y of [1, 5]) b.add('brick', 2, 2, 5, y, head, { role: 'elephantEar' });
+  return b.steps;
+}
+
 // Состав набора по сборке: сколько каких деталей использовано, крупное впереди.
 function itemsFromAssembly(steps) {
   const counts = new Map();
@@ -502,8 +724,10 @@ function itemsFromAssembly(steps) {
   }).sort((a, b) => order.indexOf(a.part) - order.indexOf(b.part) || b.w * b.h - a.w * a.h || b.w - a.w);
 }
 
-const HOUSE_STEPS = houseAssembly(LEGO_DEFAULT_HEIGHTS);
-const CAR_STEPS = carAssembly(LEGO_DEFAULT_HEIGHTS);
+const HOUSE_STEPS = strictHouseAssembly(LEGO_DEFAULT_HEIGHTS);
+const CAR_STEPS = strictCarAssembly(LEGO_DEFAULT_HEIGHTS);
+const GIRAFFE_STEPS = giraffeAssembly(LEGO_DEFAULT_HEIGHTS);
+const ELEPHANT_STEPS = elephantAssembly(LEGO_DEFAULT_HEIGHTS);
 
 export const LEGO_SETS = [
   {
@@ -523,18 +747,38 @@ export const LEGO_SETS = [
   {
     id: 'house',
     name: 'Домик',
-    description: 'Дом 8×6 на основании 8×8: стены в перевязку, дверь, четыре окна и два чердачных, двускатная крыша из скатов и труба.',
+    description: 'Дом на основании 8×8: стены в перевязку, цветные дверь и окна, плоская крыша и труба.',
     items: itemsFromAssembly(HOUSE_STEPS),
     assembly: HOUSE_STEPS,
-    build: houseAssembly,
+    build: strictHouseAssembly,
+    strict: true,
   },
   {
     id: 'car',
     name: 'Машинка',
-    description: 'Машинка 12×4 на четырёх колёсах: наклонный нос, бамперы, фары и кабина со стёклами. Колёса крутятся на боковых шипах.',
+    description: 'Машинка 12×4 на подставке: кузов, кабина и четыре колеса на боковых шипах.',
     items: itemsFromAssembly(CAR_STEPS),
     assembly: CAR_STEPS,
-    build: carAssembly,
+    build: strictCarAssembly,
+    strict: true,
+  },
+  {
+    id: 'giraffe',
+    name: 'Жираф',
+    description: 'Жираф на основании 8×8: четыре ноги, пятнистое туловище, высокая шея и рожки.',
+    items: itemsFromAssembly(GIRAFFE_STEPS),
+    assembly: GIRAFFE_STEPS,
+    build: giraffeAssembly,
+    strict: true,
+  },
+  {
+    id: 'elephant',
+    name: 'Слоник Дуду',
+    description: 'Слоник на основании: четыре ноги, большие уши и опущенный хобот.',
+    items: itemsFromAssembly(ELEPHANT_STEPS),
+    assembly: ELEPHANT_STEPS,
+    build: elephantAssembly,
+    strict: true,
   },
   {
     id: 'plates',
