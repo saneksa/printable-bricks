@@ -110,8 +110,8 @@ check('все пресеты — прямоугольные и непустые'
 {
   const ls = await imp('lego-sets.js');
   const parts = new Set(Object.keys(ls.LEGO_PART_LABELS));
-  check('наборы Lego: 6 наборов, детали корректны',
-    ls.LEGO_SETS.length === 6 && ls.LEGO_SETS.every(set => set.name && set.description
+  check('наборы Lego: 8 наборов, детали корректны',
+    ls.LEGO_SETS.length === 8 && ls.LEGO_SETS.every(set => set.name && set.description
       && set.items.length > 0
       && set.items.every(item => parts.has(item.part) && item.w >= 1 && item.w <= 28
         && item.h >= 1 && item.h <= 28 && item.count > 0 && item.count === Math.floor(item.count))
@@ -123,7 +123,9 @@ check('все пресеты — прямоугольные и непустые'
     && ls.legoSetItemLabel({ part: 'baseplate', w: 8, h: 8 }) === 'Основание 8×8'
     && ls.legoSetItemLabel({ part: 'wheel', w: 3, h: 2 }) === 'Колесо');
   const assemblySets = ls.LEGO_SETS.filter(ls.legoSetHasAssembly);
-  const sizeKey = item => `${item.part}|${Math.min(item.w, item.h)}x${Math.max(item.w, item.h)}`;
+  check('все сборки обязательно используют строгий валидатор',
+    assemblySets.every(set => set.strict === true));
+  const sizeKey = item => `${item.part}|${item.w}x${item.h}`;
   const assemblyFits = set => {
     const inventory = new Map();
     for (const item of set.items) inventory.set(sizeKey(item), (inventory.get(sizeKey(item)) || 0) + item.count);
@@ -137,8 +139,8 @@ check('все пресеты — прямоугольные и непустые'
     for (const key of used.keys()) if (!inventory.has(key)) return false;
     return set.assembly.length === ls.legoSetTotal(set);
   };
-  check('наборы Lego: сборка есть у домика и машинки и использует весь состав',
-    assemblySets.map(set => set.id).join(',') === 'house,car' && assemblySets.every(assemblyFits));
+  check('наборы Lego: сборки используют весь состав',
+    assemblySets.map(set => set.id).join(',') === 'house,car,giraffe,elephant' && assemblySets.every(assemblyFits));
   // Валидатор сборки (тот же, что можно вызвать для любой новой модели): детали не
   // пересекаются, каждая крепится по шипам (стоит на шипе снизу, держит деталь сверху,
   // колесо — надето на боковой шип оси; простого примыкания сбоку недостаточно),
@@ -146,23 +148,94 @@ check('все пресеты — прямоугольные и непустые'
   check('наборы Lego: валидатор — сборки домика и машинки корректны',
     assemblySets.every(set => eq(ls.legoValidateAssembly(set.assembly), [])));
   const carSteps = assemblySets.find(set => set.id === 'car').assembly;
-  const roof = carSteps.find(s => s.role === 'glass' && s.x === 5); // вторая стеклянная деталь ряда
   check('наборы Lego: валидатор ловит деталь в воздухе и пересечение',
     ls.legoValidateAssembly([...carSteps, { part: 'plate', w: 1, h: 1, x: 30, y: 30, z: 30, rot: 0, role: 'deck', stage: '' }])
-      .some(text => /#41 .*висит в воздухе/.test(text))
-    && roof && ls.legoValidateAssembly(carSteps.map(s => (s === roof ? { ...s, x: s.x + 2 } : s)))
+      .some(text => /висит в воздухе/.test(text))
+    && ls.legoValidateAssembly(carSteps.map((s, i) => i === 4 ? { ...s, x: 0, y: 3 } : s))
       .some(text => /пересекаются/.test(text)));
   check('наборы Lego: валидатор ловит оторвавшийся узел и колесо мимо оси',
-    /распадается/.test(ls.legoValidateAssembly(carSteps.filter(s => s.role !== 'bumper')).join('\n'))
+    /распадается/.test(ls.legoValidateAssembly(carSteps.filter(s => s.part !== 'plate')).join('\n'))
     && ls.legoValidateAssembly(carSteps.map(s => (s.part === 'wheel' ? { ...s, x: s.x + 2 } : s)))
       .some(text => /колесо не надето на шип оси/.test(text)));
   const big = ls.legoHeights({ body_height: 12, baseplate_thickness: 3, side_stud_length: 4, wheel_diameter: 30 });
   const tallHouse = ls.buildSetAssembly(assemblySets[0], big);
   const tallCar = ls.buildSetAssembly(assemblySets[1], big);
+  const giraffe = assemblySets.find(set => set.id === 'giraffe');
+  const tallGiraffe = ls.buildSetAssembly(giraffe, big);
+  const { createLegoModel } = await import(pathToFileURL(path.join(siteDir, 'src', 'models.js')).href);
+  const strictParams = createLegoModel(fs.readFileSync(path.join(siteDir, 'src', 'scad', 'Lego_parametric.scad'), 'utf8')).defaults;
+  const strictCheck = steps => {
+    const counts = new Map();
+    for (const s of steps) {
+      const key = `${s.part}|${s.w}x${s.h}`;
+      if (!counts.has(key)) counts.set(key, { part: s.part, w: s.w, h: s.h, count: 0 });
+      counts.get(key).count++;
+    }
+    return ls.legoValidateStrict({ items: [...counts.values()] }, steps, strictParams);
+  };
+  check('строгий валидатор: все сборки и изменённые высоты',
+    assemblySets.every(set => eq(ls.legoValidateStrict(set, set.assembly, strictParams), []))
+    && assemblySets.every(set => eq(ls.legoValidateStrict(set, ls.buildSetAssembly(set, big), { ...strictParams, body_height: 12, baseplate_thickness: 3, side_stud_length: 4, wheel_diameter: 30 }), [])));
+  const changed = (index, patch) => giraffe.assembly.map((s, i) => i === index ? { ...s, ...patch } : s);
+  check('строгий валидатор: отклоняет неверный состав, полушаг, неподдерживаемый тип и длинный шип',
+    ls.legoValidateStrict({ items: [] }, giraffe.assembly, strictParams).some(e => /состав/i.test(e))
+    && strictCheck(changed(1, { x: 1.5 })).length > 0
+    && strictCheck(changed(1, { part: 'slope' })).length > 0
+    && ls.legoValidateStrict(giraffe, giraffe.assembly, { ...strictParams, stud_height: 3 }).some(e => /длиннее/.test(e)));
+  check('строгий валидатор: отклоняет один шип, отсутствие опоры, пересечение и неверный порядок',
+    strictCheck(changed(1, { w: 1, h: 1 })).some(e => /меньше двух/.test(e))
+    && strictCheck(changed(1, { z: 20 })).some(e => /меньше двух/.test(e))
+    && strictCheck(changed(2, { x: 1, y: 1 })).some(e => /пересекается/.test(e))
+    && strictCheck([giraffe.assembly[0], giraffe.assembly[9], ...giraffe.assembly.slice(1, 9), ...giraffe.assembly.slice(10)]).some(e => /меньше двух/.test(e)));
+  check('строгий валидатор: отклоняет смещение и преждевременную установку колеса',
+    strictCheck(carSteps.map(s => s.part === 'wheel' ? { ...s, x: s.x + 1 } : s)).some(e => /свободной осью/.test(e))
+    && strictCheck([carSteps[0], carSteps.find(s => s.part === 'wheel'), ...carSteps.slice(1).filter(s => s !== carSteps.find(w => w.part === 'wheel'))]).some(e => /свободной осью/.test(e))
+    && ls.legoValidateStrict(assemblySets[1], carSteps, { ...strictParams, side_stud_length: 0.1 }).some(e => /свободной осью/.test(e))
+    && strictCheck(carSteps.map(s => s.part === 'wheel' ? { ...s, rot: 90 } : s)).some(e => /неподдерживаемый/.test(e))
+    && strictCheck([...carSteps, carSteps.find(s => s.part === 'wheel')]).some(e => /свободной осью/.test(e)));
   check('наборы Lego: сборка пересчитывается под другие высоты детали и остаётся корректной',
     tallHouse.length === assemblySets[0].assembly.length && tallHouse[1].z === 3 && tallHouse[2].z === 3
     && eq(ls.legoValidateAssembly(tallHouse, big), []) && eq(ls.legoValidateAssembly(tallCar, big), [])
-    && tallCar.filter(s => s.part === 'wheel').every(s => Math.abs(s.z - 15) < 1e-9));
+    && tallCar.filter(s => s.part === 'wheel').every(s => Math.abs(s.z - (big.base + 2 * big.plate + big.brick / 2)) < 1e-9)
+    && tallGiraffe.length === giraffe.assembly.length && eq(ls.legoValidateAssembly(tallGiraffe, big), []));
+  // Для жирафа действуют более строгие правила, чем у общего валидатора: каждая
+  // деталь (кроме основания) ставится сверху на >=2 шипа уже установленных деталей.
+  // Здесь нет скатов, колёс и смещений на полшага, поэтому пересечение прямоугольных
+  // полных сеток точно задаёт число доступных шипов, но не измеряет силу сцепления.
+  const giraffeSupports = (steps, heights) => steps.every((upper, i) => {
+    if (!Number.isInteger(upper.x) || !Number.isInteger(upper.y)) return false;
+    if (i === 0) return upper.part === 'baseplate' && upper.z === 0;
+    if (!['brick', 'plate'].includes(upper.part)) return false;
+    const box = ls.legoStepBox(upper, heights);
+    let studs = 0;
+    for (const lower of steps.slice(0, i)) {
+      const below = ls.legoStepBox(lower, heights);
+      if (Math.abs(below.z1 - box.z0) > 0.01) continue;
+      studs += Math.max(0, Math.min(box.x1, below.x1) - Math.max(box.x0, below.x0)) / 8
+        * (Math.max(0, Math.min(box.y1, below.y1) - Math.max(box.y0, below.y0)) / 8);
+    }
+    return studs >= 2;
+  });
+  check('жираф: каждый шаг на сетке и на двух шипах уже поставленных деталей',
+    giraffeSupports(giraffe.assembly, ls.LEGO_DEFAULT_HEIGHTS) && giraffeSupports(tallGiraffe, big)
+    && !giraffeSupports(giraffe.assembly.map((s, i) => i === 1 ? { ...s, x: s.x + 0.5 } : s), ls.LEGO_DEFAULT_HEIGHTS)
+    && !giraffeSupports([giraffe.assembly[0], giraffe.assembly[9]], ls.LEGO_DEFAULT_HEIGHTS)
+    && !giraffeSupports([giraffe.assembly[0], { ...giraffe.assembly[1], w: 1, h: 1 }], ls.LEGO_DEFAULT_HEIGHTS));
+  check('жираф: состав и перевязка туловища и шеи',
+    giraffe.assembly.length === 23 && giraffe.items.reduce((n, p) => n + p.count, 0) === 23
+    && giraffe.assembly.filter(s => s.stage === 'туловище' && s.rot === 90).length === 3
+    && giraffe.assembly.filter(s => s.stage === 'шея' && s.w === 4).length === 2
+    && giraffe.assembly.filter(s => s.stage === 'шея' && s.w === 2).length === 4);
+  const elephant = assemblySets.find(set => set.id === 'elephant');
+  const elephantHead = elephant.assembly.find(s => s.stage === 'голова и уши' && s.role === 'elephant');
+  check('слоник: состав, хобот и уши',
+    elephant.assembly.length === 21 && elephant.items.reduce((n, p) => n + p.count, 0) === 21
+    && elephant.assembly.filter(s => s.stage === 'хобот').length === 4
+    && elephant.assembly.filter(s => s.role === 'elephantEar').length === 2
+    && elephantHead && /слоник — серый/.test(ls.legoSetColorGuide(elephant.assembly)));
+  check('слоник: валидатор обнаруживает потерю опоры хобота или головы',
+    strictCheck(elephant.assembly.filter((s, i) => !(s.stage === 'хобот' && i === elephant.assembly.findIndex(p => p.stage === 'хобот')))).some(e => /меньше двух/.test(e))
+    && strictCheck(elephant.assembly.map(s => s === elephantHead ? { ...s, z: s.z + 1 } : s)).some(e => /меньше двух/.test(e)));
   const wheelPose = ls.legoStepPose(carSteps.find(s => s.part === 'wheel'));
   check('наборы Lego: колесо ставится на ребро, деталь с поворотом 90° — началом в углу',
     wheelPose.tilt === 90
@@ -369,6 +442,22 @@ if (!fs.existsSync(path.join(engineDir, 'openscad.wasm'))) {
       l9.rc === 0 && la9 && la9.size.every((s, i) => Math.abs(s - [24, 24, 11.3][i]) < 0.01)
       && Math.abs(la9.volume - 1774.3) < 15,
       l9.rc === 0 ? `размеры ${la9.size.map(s => s.toFixed(2)).join('x')}, объём ${la9.volume.toFixed(1)}` : sp.extractErrorMessage(l9.log, l9.rc));
+    for (const [part, w, h, size] of [['brick', 6, 2, [48, 16, 11.3]], ['baseplate', 8, 8, [64, 64, 3.7]]]) {
+      const state = { grid: grid.createGrid(w, h, 1), params: { ...lego.defaults, part } };
+      const result = await run(legoSrc, lego.defs(state, state.grid));
+      const info = result.rc === 0 ? analyzeStl(result.bytes) : null;
+      check(`жираф e2e ${part} ${w}×${h}`, !!info && info.volume > 0 && info.size.every((v, i) => Math.abs(v - size[i]) < 0.01),
+        info ? `размеры ${info.size.map(v => v.toFixed(2)).join('x')}` : sp.extractErrorMessage(result.log, result.rc));
+    }
+    const sets = (await imp('lego-sets.js')).LEGO_SETS.filter(s => s.strict);
+    const variants = new Map(sets.flatMap(s => s.items).map(item => [`${item.part}|${item.w}x${item.h}`, item]));
+    for (const [key, item] of variants) {
+      const state = { grid: grid.createGrid(item.w, item.h, 1), params: { ...lego.defaults, part: item.part } };
+      const result = await run(legoSrc, lego.defs(state, state.grid));
+      const info = result.rc === 0 ? analyzeStl(result.bytes) : null;
+      check(`наборы e2e STL ${key}`, !!info && info.volume > 0 && info.size.every(v => Number.isFinite(v) && v > 0),
+        info ? `размеры ${info.size.map(v => v.toFixed(2)).join('x')}` : sp.extractErrorMessage(result.log, result.rc));
+    }
   } catch (e) {
     check('Lego: схема и e2e', false, String(e.message));
   }

@@ -24,7 +24,7 @@ import { stlPreview } from './js/thumbs.js';
 import { createBlocksModel, createLegoModel, createRailwayModel } from './models.js';
 import {
   LEGO_SETS, LEGO_ROLES, legoSetTotal, legoSetVariants, legoSetItemLabel, legoSetHasAssembly,
-  buildSetAssembly, legoHeights, legoStepPose, legoSetColorGuide,
+  buildSetAssembly, legoHeights, legoStepPose, legoSetColorGuide, legoValidateStrict,
 } from './js/lego-sets.js';
 import { mountBuildStamp } from './js/build-stamp.js';
 import blocksSource from './scad/MegaBloks_parametric.scad?raw';
@@ -691,6 +691,10 @@ function buildSetStl(set, onProgress) {
   if (setStlCache.has(cacheKey)) return setStlCache.get(cacheKey);
   const promise = (async () => {
     const baseParams = { ...lego.state.params };
+    if (set.strict) {
+      const problems = legoValidateStrict(set, buildSetAssembly(set, legoHeights(baseParams)), baseParams);
+      if (problems.length) throw new Error(`Набор не прошёл строгую проверку: ${problems.join('; ')}`);
+    }
     // Один рендер на каждый уникальный тип/размер: копии только расставляются.
     const unique = new Map();
     for (const item of set.items) unique.set(`${item.part}|${item.w}x${item.h}`, item);
@@ -816,6 +820,10 @@ function buildAssemblyParts(set) {
     // или толщину основания, детали встанут на новую высоту, а не на прежнюю.
     const heights = legoHeights(baseParams);
     const assembly = buildSetAssembly(set, heights);
+    if (set.strict) {
+      const problems = legoValidateStrict(set, assembly, baseParams);
+      if (problems.length) throw new Error(`Сборка не прошла строгую проверку: ${problems.join('; ')}`);
+    }
     const unique = new Map();
     for (const step of assembly) unique.set(`${step.part}|${step.w}x${step.h}`, step);
     const stls = new Map();
